@@ -120,13 +120,10 @@ class ProjectAndAccountFlowTest extends TestCase
         $responseTwo->assertDontSee('alpha@project-one.test');
     }
 
-    public function test_guest_can_view_landing_and_auth_pages(): void
+    public function test_guest_is_redirected_to_login_and_can_view_auth_pages(): void
     {
         $landingResponse = $this->get('/');
-        $landingResponse->assertOk();
-        $landingResponse->assertSee('AutoBugTriage');
-        $landingResponse->assertSee('Demo');
-        $landingResponse->assertSee('GitHub Culprit Locator');
+        $landingResponse->assertRedirect('/login');
 
         $signupResponse = $this->get('/signup');
         $signupResponse->assertOk();
