@@ -2155,7 +2155,41 @@
         }, 400);
 
         try {
-            const resData = await apiPromise;
+            let resData = await apiPromise;
+            if (['queued', 'running'].includes(resData.triage_state)) {
+                feedback.textContent = `Report #ABT-${resData.bug_id} received. AI triage is running…`;
+                const deadline = Date.now() + (8 * 60 * 1000);
+                while (Date.now() < deadline) {
+                    await new Promise(resolve => window.setTimeout(resolve, 1200));
+                    let statusResponse;
+                    try {
+                        statusResponse = await fetch(`/api/bugs/${encodeURIComponent(resData.bug_id)}/triage-status`, {
+                            headers: { 'Accept': 'application/json' },
+                            credentials: 'same-origin',
+                        });
+                    } catch (_) {
+                        continue;
+                    }
+                    if (!statusResponse.ok) {
+                        if (statusResponse.status === 401 || statusResponse.status === 419) {
+                            throw Object.assign(new Error('Your session expired. Sign in again; the report was saved.'), { reportSaved: true, bugId: resData.bug_id });
+                        }
+                        continue;
+                    }
+                    const triageStatus = await statusResponse.json();
+                    if (triageStatus.triage_state === 'failed') {
+                        throw Object.assign(new Error(triageStatus.message || 'AI triage failed. The report was saved.'), { reportSaved: true, bugId: resData.bug_id });
+                    }
+                    if (triageStatus.triage_state === 'complete') {
+                        resData = { ...resData, ...triageStatus };
+                        break;
+                    }
+                    feedback.textContent = `Report #ABT-${resData.bug_id} saved. AI triage is ${triageStatus.triage_state === 'running' ? 'analyzing the report' : 'waiting for a worker'}…`;
+                }
+                if (resData.triage_state !== 'complete') {
+                    throw Object.assign(new Error(`Report #ABT-${resData.bug_id} was saved, but triage is taking longer than expected. You can check it in My Reported Bugs.`), { reportSaved: true, bugId: resData.bug_id });
+                }
+            }
             window.clearInterval(progressPollTimer);
             clearInterval(triageTimer);
             submitButton.classList.remove('cursor-not-allowed', 'opacity-90');
@@ -2484,12 +2518,20 @@
             appendTerminalLog('[ERROR]', err.message || 'Triage failed.', 'text-rose-400 font-bold');
             document.getElementById('terminalStatusPill').innerHTML = `<span class="h-2 w-2 rounded-full bg-rose-500"></span> FAILED`;
             document.getElementById('terminalStatusPill').className = 'flex items-center gap-1.5 rounded-full bg-rose-50 border border-rose-200 px-3 py-1 text-[11px] font-bold text-rose-700 font-mono-code';
-            feedback.textContent = `${err.message || 'Submission failed.'} Your entries are still here; fix the issue and retry.`;
+            feedback.textContent = err.reportSaved
+                ? (err.message || 'Your report is saved. Open it to check the triage status.')
+                : `${err.message || 'Submission failed.'} Your entries are still here; fix the issue and retry.`;
             feedback.className = 'min-h-4 mt-2 text-center text-[11px] font-semibold text-rose-700';
-            if (hasScreenshot) document.getElementById('screenshotUploadLabel').textContent = 'Upload failed — retry when ready';
+            if (hasScreenshot) document.getElementById('screenshotUploadLabel').textContent = err.reportSaved ? 'Screenshot uploaded' : 'Upload failed — retry when ready';
             const button = document.getElementById('submitTriageBtn');
-            button.disabled = false;
-            button.innerHTML = '<span>✨ Retry bug report</span>';
+            if (err.reportSaved && err.bugId) {
+                button.disabled = false;
+                button.innerHTML = '<span>Open saved report →</span>';
+                button.onclick = () => { window.location.href = `/bugs/${err.bugId}`; };
+            } else {
+                button.disabled = false;
+                button.innerHTML = '<span>✨ Retry bug report</span>';
+            }
             setTimeout(() => {
                 closeTriageModal();
             }, 1200);

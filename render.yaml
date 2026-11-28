@@ -36,7 +36,7 @@ services:
       - key: CACHE_STORE
         value: file
       - key: QUEUE_CONNECTION
-        value: sync
+        value: database
       - key: LOG_CHANNEL
         value: stderr
       - key: FILESYSTEM_DISK

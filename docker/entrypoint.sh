@@ -35,4 +35,8 @@ php artisan config:cache
 php artisan route:cache
 php artisan view:cache
 
+if [ "${QUEUE_CONNECTION:-sync}" = "database" ]; then
+    php artisan queue:work database --queue=triage,default --sleep=2 --tries=3 --timeout=120 --memory=256 --no-interaction >> storage/logs/queue-worker.log 2>&1 &
+fi
+
 exec apache2-foreground

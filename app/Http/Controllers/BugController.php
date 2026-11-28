@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
 use App\Events\AgentProgressUpdated;
+use App\Jobs\RunBugTriage;
 use App\Notifications\BugUpdateNotification;
 use App\Services\BugAssistant;
 use Illuminate\Support\Str;
@@ -1356,228 +1357,101 @@ class BugController extends Controller
 
         $projectId = $this->currentProjectId();
         $projectWorkflow = $this->ensureProjectWorkflow($projectId);
-        $doneStatuses = $projectWorkflow->where('is_done', true)->pluck('name')->all();
-        $pastBugs = DB::table('bugs')
-            ->where('project_id', $projectId)
-            ->whereRaw('is_duplicate = false')
-            ->select('id', 'title', 'description')
-            ->get()
-            ->map(fn ($bug) => (array) $bug)
-            ->all();
-        $fixHistory = [];
-        if ($doneStatuses) {
-            foreach (DB::table('bugs')->where('project_id', $projectId)->whereIn('status', $doneStatuses)->whereRaw('is_duplicate = false')
-                ->whereNotNull('assigned_to')->get(['assigned_to', 'detected_feature', 'triage_result']) as $fixedBug) {
-                $history = $fixHistory[$fixedBug->assigned_to] ?? ['resolved_features' => [], 'resolved_languages' => []];
-                if ($fixedBug->detected_feature) $history['resolved_features'][] = strtolower($fixedBug->detected_feature);
-                $resolvedTriage = json_decode($fixedBug->triage_result ?: '', true) ?: [];
-                $resolvedLanguage = strtolower($resolvedTriage['code_help']['language'] ?? '');
-                if ($resolvedLanguage && $resolvedLanguage !== 'unknown') $history['resolved_languages'][] = $resolvedLanguage;
-                $fixHistory[$fixedBug->assigned_to] = $history;
-            }
-        }
-        $developers = DB::table('developers')
-            ->where('project_id', $projectId)
-            ->select('id', 'name', 'skills', 'active_tasks', 'capacity')
-            ->get()
-            ->map(function ($developer) use ($fixHistory) {
-                return array_merge((array) $developer, $fixHistory[$developer->name] ?? ['resolved_features' => [], 'resolved_languages' => []]);
-            })
-            ->all();
-
-        $payloadPath = tempnam(storage_path('app'), 'triage_payload_');
-        if ($payloadPath === false) {
-            if ($request->wantsJson()) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Could not prepare the report for triage.',
-                ], 500);
-            }
-            return back()->withErrors(['bug' => 'Could not prepare the report for triage.']);
-        }
-
-        try {
-            $formRepo = $request->input('github_repo');
-            $projectRepo = DB::table('projects')->where('id', $projectId)->value('github_repo');
-            $effectiveRepo = !empty($formRepo) ? trim($formRepo) : ($projectRepo ?: session('github_repo'));
-
-            if (!empty($formRepo) && trim($formRepo) !== $projectRepo) {
-                DB::table('projects')->where('id', $projectId)->update([
-                    'github_repo' => trim($formRepo),
-                    'updated_at' => now(),
-                ]);
-                session(['github_repo' => trim($formRepo)]);
-            }
-
-            file_put_contents($payloadPath, json_encode([
-                ...$data,
-                'code_snippet' => $analysisCode,
-                'selected_language' => $data['language'] ?? 'auto',
-                'attachment' => $attachment,
-                'screenshot_path' => $screenshotAbsolutePath,
-                'screenshot_name' => $request->file('screenshot')?->getClientOriginalName(),
-                'groq_api_key' => config('services.groq.key', env('GROQ_API_KEY')),
-                'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'openai/gpt-oss-120b')),
-                'groq_vision_model' => config('services.groq.vision_model', env('GROQ_VISION_MODEL', 'qwen/qwen3.8-27b')),
-                'github_token' => $this->resolveProjectGithubToken($projectId),
-                'past_bugs' => $pastBugs,
-                'developers' => $developers,
-                'github_repo' => $effectiveRepo,
-                'project_stack' => DB::table('projects')->where('id', $projectId)->value('stack') ?: session('project_stack', ''),
-                'source_file_name' => $request->file('source_file')?->getClientOriginalName(),
-            ], JSON_THROW_ON_ERROR));
-
-            $runId = trim((string) ($data['run_id'] ?? '')) ?: (string) Str::uuid();
-            $progressTrace = [];
-            $stderrBuffer = '';
-            $python = PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3';
-            $result = Process::timeout(110)->run(
-                [$python, base_path('agent/triage.py'), $payloadPath],
-                function (string $type, string $output) use (&$stderrBuffer, &$progressTrace, $projectId, $runId): void {
-                    if ($type !== 'err') {
-                        return;
-                    }
-                    $stderrBuffer .= $output;
-                    while (($newlinePos = strpos($stderrBuffer, "\n")) !== false) {
-                        $line = trim(substr($stderrBuffer, 0, $newlinePos));
-                        $stderrBuffer = substr($stderrBuffer, $newlinePos + 1);
-                        $this->handleAgentProgressLine($line, $projectId, $runId, $progressTrace);
-                    }
-                }
-            );
-
-            if (trim($stderrBuffer) !== '') {
-                $this->handleAgentProgressLine(trim($stderrBuffer), $projectId, $runId, $progressTrace);
-            }
-            if (empty($progressTrace) && trim($result->errorOutput()) !== '') {
-                foreach (preg_split('/\r\n|\r|\n/', $result->errorOutput()) ?: [] as $errLine) {
-                    $this->handleAgentProgressLine(trim($errLine), $projectId, $runId, $progressTrace);
-                }
-            }
-        } finally {
-            @unlink($payloadPath);
-        }
-        // Measure the complete submit-to-analysis path, including request
-        // validation, context preparation, uploads, and the agent call.
-        $triageDurationMs = (int) round((hrtime(true) - $submissionStartedAt) / 1_000_000);
-
-        if (!$result->successful()) {
-            if ($request->wantsJson()) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'AI triage failed: '.$result->errorOutput(),
-                ], 422);
-            }
-            return back()->withErrors(['bug' => 'AI triage failed: '.$result->errorOutput()]);
-        }
-
-        $aiResult = json_decode($result->output(), true);
-        if (!is_array($aiResult)) {
-            if ($request->wantsJson()) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'AI triage returned an invalid response: '.$result->output(),
-                ], 422);
-            }
-            return back()->withErrors(['bug' => 'AI triage returned an invalid response.']);
-        }
-
-        $isDuplicate = (bool) ($aiResult['is_duplicate'] ?? false);
-        $assignedTo = $aiResult['assigned_to'] ?? 'Unassigned';
-        $priority = $aiResult['priority'] ?? 'Medium';
-        $status = $isDuplicate ? 'Duplicate' : $projectWorkflow->first(fn ($workflowStatus) => $workflowStatus->name !== 'Duplicate')->name;
-        $aiResult['status'] = $status;
-        $aiResult['run_id'] = $runId;
-        $aiResult['progress_trace'] = $progressTrace;
+        $runId = trim((string) ($data['run_id'] ?? '')) ?: (string) Str::uuid();
         $labels = array_values(array_unique(array_filter(array_map('trim', explode(',', $data['labels'] ?? '')))));
-        $recommendedAssignee = $assignedTo;
-        $bugId = DB::transaction(function () use (
-            $projectId,
-            $data,
-            $isDuplicate,
-            $priority,
-            $status,
-            $labels,
-            $triageDurationMs,
-            $screenshotPath,
-            $sourceFilePath,
-            $request,
-            &$aiResult,
-            &$assignedTo,
-            $recommendedAssignee,
-            $projectWorkflow
-        ) {
-            if ($assignedTo !== 'Unassigned' && !$isDuplicate) {
-                $lockedDevelopers = $this->lockDeveloperWorkloads($projectId, [$assignedTo]);
-                $developer = $lockedDevelopers->get($assignedTo);
-                if (!$developer || (int) $developer->active_tasks >= (int) $developer->capacity) {
-                    $assignedTo = 'Unassigned';
-                }
-            }
-            $aiResult['assigned_to'] = $assignedTo;
-            if ($assignedTo === 'Unassigned' && $recommendedAssignee !== 'Unassigned' && !$isDuplicate) {
-                $aiResult['assignment_reason'] = 'The recommended developer reached capacity before assignment; this report was left unassigned for manager review.';
-            }
-            $bugId = DB::table('bugs')->insertGetId([
+        $effectiveRepo = trim((string) ($request->input('github_repo') ?: DB::table('projects')->where('id', $projectId)->value('github_repo') ?: session('github_repo', '')));
+        if ($effectiveRepo && $effectiveRepo !== DB::table('projects')->where('id', $projectId)->value('github_repo')) {
+            DB::table('projects')->where('id', $projectId)->update(['github_repo' => $effectiveRepo, 'updated_at' => now()]);
+            session(['github_repo' => $effectiveRepo]);
+        }
+
+        $analysisInput = [
+            ...$data,
+            'code_snippet' => $analysisCode,
+            'selected_language' => $data['language'] ?? 'auto',
+            'attachment' => $attachment,
+            'screenshot_path' => $screenshotAbsolutePath,
+            'screenshot_name' => $request->file('screenshot')?->getClientOriginalName(),
+            'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'openai/gpt-oss-120b')),
+            'groq_vision_model' => config('services.groq.vision_model', env('GROQ_VISION_MODEL', 'qwen/qwen3.8-27b')),
+            'github_repo' => $effectiveRepo,
+            'project_stack' => DB::table('projects')->where('id', $projectId)->value('stack') ?: session('project_stack', ''),
+            'source_file_name' => $request->file('source_file')?->getClientOriginalName(),
+            'run_id' => $runId,
+        ];
+
+        $initialStatus = $projectWorkflow->first(fn ($workflowStatus) => $workflowStatus->name !== 'Duplicate')->name;
+        $bugId = DB::transaction(function () use ($projectId, $data, $labels, $screenshotPath, $sourceFilePath, $runId, $initialStatus) {
+            return DB::table('bugs')->insertGetId([
                 'project_id' => $projectId,
                 'reporter_id' => Auth::id(),
                 'title' => $data['title'],
                 'description' => $data['description'],
-                'priority' => $priority,
-                'status' => $status,
-                'triage_state' => 'complete',
+                'priority' => 'Medium',
+                'status' => $initialStatus,
+                'triage_state' => 'queued',
                 'issue_type' => $data['issue_type'],
                 'labels' => json_encode($labels, JSON_THROW_ON_ERROR),
-                'assigned_to' => $assignedTo,
-                'recommended_assignee' => $recommendedAssignee,
-                'sentiment' => $aiResult['sentiment'] ?? 'neutral',
-                'sentiment_score' => $aiResult['sentiment_score'] ?? 0,
-                'blocker_signal' => DB::raw(!empty($aiResult['blocker_signal']) ? 'true' : 'false'),
-                'is_duplicate' => DB::raw($isDuplicate ? 'true' : 'false'),
-                'duplicate_of' => $aiResult['duplicate_of'] ?? null,
+                'assigned_to' => null,
+                'recommended_assignee' => null,
+                'sentiment' => 'neutral',
+                'sentiment_score' => 0,
+                'blocker_signal' => false,
+                'is_duplicate' => false,
+                'duplicate_of' => null,
                 'screenshot_path' => $screenshotPath,
                 'source_file_path' => $sourceFilePath,
-                'source_file_name' => $request->file('source_file')?->getClientOriginalName(),
-                'detected_feature' => $aiResult['feature'] ?? ($aiResult['code_help']['feature'] ?? 'General'),
-                'triage_result' => json_encode($aiResult, JSON_THROW_ON_ERROR),
+                'source_file_name' => request()->file('source_file')?->getClientOriginalName(),
+                'detected_feature' => 'Triage queued',
+                'triage_result' => json_encode(['run_id' => $runId, 'message' => 'Waiting for AI triage.'], JSON_THROW_ON_ERROR),
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
-
-            DB::table('bug_triage_metrics')->insert([
-                'project_id' => $projectId,
-                'bug_id' => $bugId,
-                'triage_duration_ms' => $triageDurationMs,
-                'duplicate_similarity_score' => $aiResult['similarity_score'] ?? 0,
-                'predicted_duplicate' => DB::raw($isDuplicate ? 'true' : 'false'),
-                'recommended_assignee' => $recommendedAssignee,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-
-            $this->recordBugActivity($projectId, $bugId, 'created', null, "Status: {$status}; Priority: {$priority}");
-            if ($assignedTo !== 'Unassigned') {
-                $this->recordBugActivity($projectId, $bugId, 'assignment_changed', 'Unassigned', $assignedTo);
-            }
-
-            if ($this->isActiveAssignment($projectId, $isDuplicate, $status, $assignedTo)) {
-                DB::table('developers')->where('project_id', $projectId)->where('name', $assignedTo)->increment('active_tasks');
-            }
-
-            return $bugId;
         });
 
-        DB::table('bug_triage_metrics')->where('project_id', $projectId)->where('bug_id', $bugId)
-            ->update(['triage_duration_ms' => (int) round((hrtime(true) - $submissionStartedAt) / 1_000_000)]);
+        try {
+            RunBugTriage::dispatch($bugId, $projectId, (int) Auth::id(), $analysisInput)->onQueue('triage');
+        } catch (\Throwable $exception) {
+            DB::table('bugs')->where('id', $bugId)->update([
+                'triage_state' => 'failed',
+                'triage_result' => json_encode(['run_id' => $runId, 'error' => 'The report was saved, but the triage worker could not be started. Please retry in a moment.'], JSON_THROW_ON_ERROR),
+                'updated_at' => now(),
+            ]);
+            report($exception);
 
-        $assignee = DB::table('project_members')
-            ->join('users', 'users.id', '=', 'project_members.user_id')
-            ->where('project_members.project_id', $projectId)
-            ->where('users.role', 'developer')
-            ->where('users.name', $assignedTo)
-            ->first(['users.id']);
-        if ($assignee) {
-            $this->notifyUsers([$assignee->id], $projectId, $bugId, 'assigned', 'Bug assigned to you', 'A new bug was assigned to you.');
+            return response()->json([
+                'success' => false,
+                'bug_id' => $bugId,
+                'triage_state' => 'failed',
+                'message' => 'The report was saved, but the triage worker could not be started. Please retry in a moment.',
+            ], 503);
+        }
+
+        $storedBug = DB::table('bugs')->where('id', $bugId)->first();
+        $storedTriage = json_decode($storedBug->triage_result ?: '', true) ?: [];
+        if ($storedBug->triage_state === 'complete') {
+            $completedResponse = [
+                'success' => true,
+                'run_id' => $runId,
+                'bug_id' => $bugId,
+                'assigned_to' => $storedBug->assigned_to ?: 'Unassigned',
+                'status' => $storedBug->status,
+                'triage_state' => 'complete',
+                'triage_duration_ms' => (int) round((hrtime(true) - $submissionStartedAt) / 1_000_000),
+                'ai_result' => $storedTriage,
+                'has_screenshot' => !empty($storedBug->screenshot_path),
+                'screenshot_url' => $storedBug->screenshot_path ? "/bugs/{$bugId}/screenshot" : null,
+                'screenshot_name' => $request->file('screenshot')?->getClientOriginalName(),
+                'redirect_url' => '/bugs/' . $bugId,
+                'message' => 'Bug analyzed and added to the workspace.',
+            ];
+
+            if ($request->wantsJson()) return response()->json($completedResponse);
+
+            return redirect('/ai-agent')
+                ->with('ai_result', $storedTriage)
+                ->with('last_bug_id', $bugId)
+                ->with('success', 'Bug analyzed and added to the workspace.');
         }
 
         if ($request->wantsJson()) {
@@ -1585,23 +1459,20 @@ class BugController extends Controller
                 'success' => true,
                 'run_id' => $runId,
                 'bug_id' => $bugId,
-                'assigned_to' => $assignedTo,
-                'status' => $status,
-                'triage_state' => 'complete',
+                'assigned_to' => 'Unassigned',
+                'status' => $initialStatus,
+                'triage_state' => 'queued',
                 'triage_duration_ms' => (int) round((hrtime(true) - $submissionStartedAt) / 1_000_000),
-                'ai_result' => $aiResult,
+                'ai_result' => ['status' => $initialStatus, 'assigned_to' => 'Unassigned'],
                 'has_screenshot' => !empty($screenshotPath),
                 'screenshot_url' => $screenshotPath ? "/bugs/{$bugId}/screenshot" : null,
                 'screenshot_name' => $request->file('screenshot')?->getClientOriginalName(),
                 'redirect_url' => '/bugs/' . $bugId,
-                'message' => 'Bug analyzed and added to the workspace.',
-            ]);
+                'message' => 'Report received. AI triage is starting in the background.',
+            ], 202);
         }
 
-        return redirect('/ai-agent')
-            ->with('ai_result', $aiResult)
-            ->with('last_bug_id', $bugId)
-            ->with('success', 'Bug analyzed and added to the workspace.');
+        return redirect('/ai-agent')->with('success', 'Bug report submitted. AI triage is running in the background.');
     }
 
     public function override(Request $request): RedirectResponse|\Illuminate\Http\JsonResponse
@@ -2309,6 +2180,34 @@ class BugController extends Controller
 
         return response()->json([
             'events' => Cache::get("triage_progress:{$projectId}:{$safeRunId}", []),
+        ]);
+    }
+
+    public function triageStatus(int $id): JsonResponse
+    {
+        $projectId = $this->currentProjectId();
+        $bug = DB::table('bugs')->where('project_id', $projectId)->where('id', $id)->first();
+        abort_unless($bug && (
+            (int) $bug->reporter_id === (int) Auth::id()
+            || Auth::user()?->role === 'manager'
+            || in_array((int) Auth::id(), $this->projectParticipantIds($projectId), true)
+        ), 404);
+
+        $triage = json_decode($bug->triage_result ?: '', true) ?: [];
+
+        return response()->json([
+            'success' => $bug->triage_state === 'complete',
+            'bug_id' => (int) $bug->id,
+            'triage_state' => $bug->triage_state,
+            'status' => $bug->status,
+            'assigned_to' => $bug->assigned_to ?: 'Unassigned',
+            'priority' => $bug->priority,
+            'ai_result' => $triage,
+            'message' => $triage['error'] ?? null,
+            'has_screenshot' => !empty($bug->screenshot_path),
+            'screenshot_url' => $bug->screenshot_path ? "/bugs/{$bug->id}/screenshot" : null,
+            'screenshot_name' => $triage['screenshot_name'] ?? null,
+            'redirect_url' => '/bugs/' . $bug->id,
         ]);
     }
 

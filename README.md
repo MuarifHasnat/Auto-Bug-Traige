@@ -82,6 +82,12 @@ php artisan serve
 
 Open **`http://127.0.0.1:8000`** in your browser.
 
+Run the queue worker in a second terminal so saved bug reports can be analyzed in the background:
+
+```bash
+php artisan queue:work database --queue=triage,default --sleep=2 --tries=3 --timeout=120
+```
+
 ### Running the Persistent AI Microservice
 
 ```bash

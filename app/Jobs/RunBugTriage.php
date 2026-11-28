@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\User;
 use App\Events\BugUpdated;
+use App\Events\AgentProgressUpdated;
 use App\Notifications\BugUpdateNotification;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -11,6 +12,8 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
@@ -34,6 +37,7 @@ class RunBugTriage implements ShouldQueue
     {
         $bug = DB::table('bugs')->where('project_id', $this->projectId)->where('id', $this->bugId)->first();
         if (!$bug || $bug->triage_state === 'complete') return;
+        DB::table('bugs')->where('id', $this->bugId)->where('triage_state', 'queued')->update(['triage_state' => 'running', 'updated_at' => now()]);
         $startedAt = microtime(true);
         $doneStatuses = DB::table('project_workflow_statuses')->where('project_id', $this->projectId)->whereRaw('is_done = true')->pluck('name')->all();
         $pastBugs = DB::table('bugs')->where('project_id', $this->projectId)->where('id', '!=', $this->bugId)->whereRaw('is_duplicate = false')
@@ -51,7 +55,15 @@ class RunBugTriage implements ShouldQueue
         }
         $developers = DB::table('developers')->where('project_id', $this->projectId)->get(['id', 'name', 'skills', 'active_tasks', 'capacity'])
             ->map(fn ($developer) => array_merge((array) $developer, $history[$developer->name] ?? ['resolved_features' => [], 'resolved_languages' => []]))->all();
-        $input = [...$this->analysisInput, 'past_bugs' => $pastBugs, 'developers' => $developers];
+        $input = [
+            ...$this->analysisInput,
+            'past_bugs' => $pastBugs,
+            'developers' => $developers,
+            'groq_api_key' => config('services.groq.key'),
+            'github_token' => $this->projectGithubToken(),
+        ];
+        $runId = trim((string) ($input['run_id'] ?? '')) ?: (string) $this->bugId;
+        $progressTrace = [];
 
         // 1. Try persistent microservice first (FastAPI/HTTP server on port 8001) for millisecond latency
         $analysis = null;
@@ -73,7 +85,25 @@ class RunBugTriage implements ShouldQueue
             try {
                 file_put_contents($payloadPath, json_encode($input, JSON_THROW_ON_ERROR));
                 $python = PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3';
-                $process = Process::timeout(110)->run([$python, base_path('agent/triage.py'), $payloadPath]);
+                $this->publishProgress($runId, 'vision_ocr', 'Vision & OCR', 'started', 'Reading the attached screenshot and report.');
+                $stderrBuffer = '';
+                $process = Process::timeout(110)->run([$python, base_path('agent/triage.py'), $payloadPath], function (string $type, string $output) use (&$stderrBuffer, $runId, &$progressTrace): void {
+                    if ($type !== 'err') return;
+                    $stderrBuffer .= $output;
+                    while (($newlinePos = strpos($stderrBuffer, "\n")) !== false) {
+                        $line = trim(substr($stderrBuffer, 0, $newlinePos));
+                        $stderrBuffer = substr($stderrBuffer, $newlinePos + 1);
+                        $this->consumeProgressLine($line, $runId, $progressTrace);
+                    }
+                });
+                // Laravel's process fake (and some process drivers) do not invoke
+                // the streaming callback. Parse the captured stderr as a fallback.
+                if ($progressTrace === []) {
+                    foreach (preg_split('/\r?\n/', $process->errorOutput()) ?: [] as $line) {
+                        $this->consumeProgressLine(trim($line), $runId, $progressTrace);
+                    }
+                }
+                if (trim($stderrBuffer) !== '') $this->consumeProgressLine(trim($stderrBuffer), $runId, $progressTrace);
             } finally {
                 @unlink($payloadPath);
             }
@@ -82,17 +112,35 @@ class RunBugTriage implements ShouldQueue
         }
 
         if (!is_array($analysis)) throw new \RuntimeException('Triage returned an invalid response.');
+        $analysis['run_id'] = $runId;
+        $analysis['progress_trace'] = $progressTrace;
         $duration = (int) round((microtime(true) - $startedAt) * 1000);
         $isDuplicate = (bool) ($analysis['is_duplicate'] ?? false);
         $assignee = $analysis['assigned_to'] ?? 'Unassigned';
         $status = $isDuplicate ? 'Duplicate' : DB::table('project_workflow_statuses')->where('project_id', $this->projectId)->where('name', '!=', 'Duplicate')->orderBy('position')->value('name');
         $analysis['status'] = $status;
 
-        DB::transaction(function () use ($bug, $analysis, $duration, $isDuplicate, $assignee, $status) {
+        $assignee = DB::transaction(function () use ($bug, &$analysis, $duration, $isDuplicate, $assignee, $status) {
             $locked = DB::table('bugs')->where('id', $this->bugId)->lockForUpdate()->first();
-            if (!$locked || $locked->triage_state === 'complete') return;
+            if (!$locked || $locked->triage_state === 'complete') return $locked?->assigned_to ?: 'Unassigned';
+            $finalAssignee = $assignee;
+            if (!$isDuplicate && $finalAssignee !== 'Unassigned') {
+                $developer = DB::table('developers')->where('project_id', $this->projectId)->where('name', $finalAssignee)->lockForUpdate()->first();
+                $activeStatuses = DB::table('project_workflow_statuses')->where('project_id', $this->projectId)
+                    ->whereRaw('is_done = false')->where('name', '!=', 'Duplicate')->pluck('name')->all();
+                $activeCount = $activeStatuses ? DB::table('bugs')->where('project_id', $this->projectId)
+                    ->where('assigned_to', $finalAssignee)->whereIn('status', $activeStatuses)
+                    ->whereRaw('is_duplicate = false')->where('id', '!=', $this->bugId)->count() : 0;
+                if (!$developer || $activeCount >= (int) $developer->capacity) {
+                    $finalAssignee = 'Unassigned';
+                    $analysis['assignment_reason'] = 'The recommended developer reached capacity before assignment; this report was left unassigned for manager review.';
+                } else {
+                    DB::table('developers')->where('id', $developer->id)->update(['active_tasks' => $activeCount + 1]);
+                }
+            }
+            $analysis['assigned_to'] = $finalAssignee;
             DB::table('bugs')->where('id', $this->bugId)->update([
-                'priority' => $analysis['priority'] ?? 'Medium', 'status' => $status, 'assigned_to' => $assignee,
+                'priority' => $analysis['priority'] ?? 'Medium', 'status' => $status, 'assigned_to' => $finalAssignee,
                 'recommended_assignee' => $assignee, 'is_duplicate' => $isDuplicate,
                 'duplicate_of' => $analysis['duplicate_of'] ?? null, 'detected_feature' => $analysis['feature'] ?? null,
                 'sentiment' => $analysis['sentiment'] ?? 'neutral', 'sentiment_score' => $analysis['sentiment_score'] ?? 0,
@@ -105,20 +153,74 @@ class RunBugTriage implements ShouldQueue
                 'recommended_assignee' => $assignee, 'created_at' => now(), 'updated_at' => now(),
             ]);
             $this->activity('created', null, 'AI triage complete; status: '.$status.'; priority: '.($analysis['priority'] ?? 'Medium'));
-            if ($assignee !== 'Unassigned') {
+            if ($finalAssignee !== 'Unassigned') {
                 $this->activity('assignment_changed', 'Unassigned', $assignee);
-                DB::table('developers')->where('project_id', $this->projectId)->where('name', $assignee)->increment('active_tasks');
             }
+            return $finalAssignee;
         });
         $this->broadcastNotice($bug, $assignee);
     }
 
     public function failed(Throwable $exception): void
     {
-        DB::table('bugs')->where('id', $this->bugId)->where('triage_state', 'queued')->update([
-            'triage_state' => 'failed', 'triage_result' => json_encode(['error' => 'Triage failed. Please retry or contact the project manager.']), 'updated_at' => now(),
+        DB::table('bugs')->where('id', $this->bugId)->whereIn('triage_state', ['queued', 'running'])->update([
+            'triage_state' => 'failed', 'triage_result' => json_encode(['run_id' => $this->analysisInput['run_id'] ?? null, 'error' => 'Triage failed. Please retry or contact the project manager.']), 'updated_at' => now(),
         ]);
         $this->activity('triage_failed', 'Queued', 'Failed');
+    }
+
+    private function consumeProgressLine(string $line, string $runId, array &$progressTrace): void
+    {
+        if (!str_starts_with($line, '::PROGRESS::')) return;
+        $item = json_decode(substr($line, strlen('::PROGRESS::')), true);
+        if (!is_array($item)) return;
+        $step = trim((string) ($item['step'] ?? ''));
+        $status = strtolower(trim((string) ($item['status'] ?? 'started')));
+        if ($step === '' || !in_array($status, ['started', 'completed', 'skipped', 'failed'], true)) return;
+        $label = mb_substr(trim((string) ($item['label'] ?? $step)), 0, 80);
+        $message = mb_substr(trim((string) ($item['message'] ?? '')), 0, 280);
+        $message = preg_replace('/\b(?:gsk_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,})\b/', '[redacted]', $message) ?? $message;
+        $message = preg_replace('/\bBearer\s+\S+/i', 'Bearer [redacted]', $message) ?? $message;
+        $timestamp = is_string($item['timestamp'] ?? null) ? $item['timestamp'] : now()->toIso8601String();
+        $summary = $this->sanitizeProgressSummary(is_array($item['summary'] ?? null) ? $item['summary'] : []);
+        $event = ['step' => $step, 'label' => $label, 'status' => $status, 'message' => $message, 'summary' => $summary, 'timestamp' => $timestamp];
+        $progressTrace[] = $event;
+        $this->publishProgress($runId, $step, $label, $status, $message, $timestamp, $summary);
+    }
+
+    private function publishProgress(string $runId, string $step, string $label, string $status, string $message, ?string $timestamp = null, array $summary = []): void
+    {
+        $event = ['step' => $step, 'label' => $label, 'status' => $status, 'message' => $message, 'summary' => $summary, 'timestamp' => $timestamp ?: now()->toIso8601String()];
+        $cacheKey = "triage_progress:{$this->projectId}:{$runId}";
+        $events = Cache::get($cacheKey, []);
+        $events[] = $event;
+        Cache::put($cacheKey, $events, now()->addMinutes(5));
+        try {
+            AgentProgressUpdated::dispatch($this->projectId, $runId, $step, $label, $status, $message, $summary, $event['timestamp']);
+        } catch (Throwable) {
+            // Live updates are optional; triage continues without Reverb.
+        }
+    }
+
+    private function sanitizeProgressSummary(array $summary): array
+    {
+        $allowed = ['similarity_score', 'is_duplicate', 'duplicate_of', 'candidate_count', 'language', 'file_count', 'matched_files'];
+        return array_intersect_key($summary, array_flip($allowed));
+    }
+
+    private function projectGithubToken(): ?string
+    {
+        $encrypted = DB::table('projects')->where('id', $this->projectId)->value('github_token');
+        if (is_string($encrypted) && trim($encrypted) !== '') {
+            try {
+                return Crypt::decryptString($encrypted);
+            } catch (Throwable) {
+                // Use the configured server token if this project's token cannot be decrypted.
+            }
+        }
+
+        $configured = config('services.github.token');
+        return is_string($configured) && trim($configured) !== '' ? trim($configured) : null;
     }
 
     private function activity(string $event, ?string $from, ?string $to): void
