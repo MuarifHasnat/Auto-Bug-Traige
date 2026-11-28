@@ -355,12 +355,6 @@
                                       placeholder="Describe what you saw, including any error message."
                                       class="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs text-[#0F172A] outline-none transition focus:border-indigo-600 focus:bg-white leading-relaxed"
                                       ></textarea>
-                            <div>
-                                <div class="mb-1.5 flex items-center justify-between gap-2"><label for="reproductionStep1" class="text-xs font-bold text-[#0F172A]">Reproduction steps</label><button type="button" onclick="addReproductionStep()" class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100">+ Add step</button></div>
-                                <ol id="reproductionSteps" class="space-y-2">
-                                    <li class="flex items-center gap-2"><span class="step-number flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-bold text-indigo-700">1</span><input id="reproductionStep1" name="reproduction_steps[]" required maxlength="500" placeholder="e.g. Open the cart and select Checkout" class="reproduction-step min-w-0 flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs focus:border-indigo-600 focus:bg-white focus:outline-none"><button type="button" onclick="removeReproductionStep(this)" aria-label="Remove step 1" class="rounded-lg px-2 py-1 text-xs font-bold text-slate-400 hover:bg-rose-50 hover:text-rose-600">×</button></li>
-                                </ol>
-                            </div>
                             <div class="{{ auth()->user()->role === 'tester' ? 'hidden' : '' }}">
                                 <label for="expectedResult" class="block text-xs font-bold text-[#0F172A]">What did you expect?</label>
                                 <textarea id="expectedResult" name="expected_result" rows="2" maxlength="2000" placeholder="Describe what should have happened." class="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs text-[#0F172A] outline-none transition focus:border-indigo-600 focus:bg-white"></textarea>
@@ -1089,60 +1083,16 @@
         const desc = document.getElementById('bugDescription');
         const expected = document.getElementById('expectedResult');
         const templates = {
-            ui: { title: 'UI element overlaps and freezes on mobile view', steps: ['Open the application on a mobile or narrow viewport', 'Click the navigation or action button', 'Observe the element overlapping content and the page freezing'], expected: 'The page should remain responsive and elements should fit the viewport.', actual: 'The UI element overlaps other content and the page becomes unresponsive.' },
-            payment: { title: 'Checkout payment fails with a spinning loader', steps: ['Add an item to the cart and open checkout', 'Enter valid payment details', 'Select Pay Now and wait for the result'], expected: 'Payment should complete and show the order confirmation.', actual: 'The loader spins indefinitely and the payment gateway reports a timeout.' },
-            auth: { title: 'Login rejects valid credentials', steps: ['Open the login page', 'Enter a registered email and password', 'Submit the form and observe the result'], expected: 'The user should sign in and reach the workspace.', actual: 'The page reports that the session was rejected and returns to sign in.' }
+            ui: { title: 'UI element overlaps and freezes on mobile view', expected: 'The page should remain responsive and elements should fit the viewport.', actual: 'The UI element overlaps other content and the page becomes unresponsive.' },
+            payment: { title: 'Checkout payment fails with a spinning loader', expected: 'Payment should complete and show the order confirmation.', actual: 'The loader spins indefinitely and the payment gateway reports a timeout.' },
+            auth: { title: 'Login rejects valid credentials', expected: 'The user should sign in and reach the workspace.', actual: 'The page reports that the session was rejected and returns to sign in.' }
         };
         const template = templates[type];
         if (!template || !desc || !expected) return;
         title.value = title.value || template.title;
         desc.value = template.actual;
         expected.value = template.expected;
-        setReproductionSteps(template.steps);
         desc.focus();
-    }
-
-    function updateStepNumbers() {
-        document.querySelectorAll('#reproductionSteps li').forEach((row, index) => {
-            row.querySelector('.step-number').textContent = index + 1;
-            row.querySelector('input').id = `reproductionStep${index + 1}`;
-            row.querySelector('button').setAttribute('aria-label', `Remove step ${index + 1}`);
-        });
-    }
-
-    function addReproductionStep(value = '') {
-        const list = document.getElementById('reproductionSteps');
-        if (!list || list.children.length >= 12) return;
-        const row = document.createElement('li');
-        row.className = 'flex items-center gap-2';
-        row.innerHTML = '<span class="step-number flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-bold text-indigo-700"></span><input name="reproduction_steps[]" required maxlength="500" placeholder="Describe the next action" class="reproduction-step min-w-0 flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs focus:border-indigo-600 focus:bg-white focus:outline-none"><button type="button" aria-label="Remove reproduction step" class="rounded-lg px-2 py-1 text-xs font-bold text-slate-400 hover:bg-rose-50 hover:text-rose-600">×</button>';
-        row.querySelector('input').value = value;
-        row.querySelector('button').addEventListener('click', () => removeReproductionStep(row.querySelector('button')));
-        list.appendChild(row);
-        updateStepNumbers();
-        row.querySelector('input').focus();
-    }
-
-    function removeReproductionStep(button) {
-        const list = document.getElementById('reproductionSteps');
-        if (!list || list.children.length <= 1) {
-            const input = list?.querySelector('input');
-            if (input) input.value = '';
-            return;
-        }
-        button.closest('li')?.remove();
-        updateStepNumbers();
-    }
-
-    function setReproductionSteps(steps) {
-        const list = document.getElementById('reproductionSteps');
-        if (!list) return;
-        list.replaceChildren();
-        steps.forEach((step, index) => {
-            addReproductionStep(step);
-            if (index === 0) list.querySelector('input').required = true;
-        });
-        updateStepNumbers();
     }
 
     // Screenshot File Upload Handling
@@ -1757,11 +1707,6 @@
         closeTriageModal();
         const form = document.getElementById('triageForm');
         form?.reset();
-        const list = document.getElementById('reproductionSteps');
-        if (list) {
-            list.replaceChildren();
-            addReproductionStep();
-        }
         attachedScreenshotFile = null;
         const input = document.getElementById('screenshotInput');
         if (input) input.value = '';
