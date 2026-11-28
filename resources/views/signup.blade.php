@@ -33,6 +33,7 @@
                         <span class="font-bold text-rose-600" aria-hidden="true">⚠</span>
                         <span>{{ $errors->first() }}</span>
                     </div>
+
                 @endif
 
                 <form action="/signup" method="POST" class="mt-6 space-y-4">
@@ -45,6 +46,18 @@
                             <option value="tester" @selected(old('role') === 'tester')>QA tester (join a team)</option>
                         </select>
                         <p id="signupRoleHint" class="mt-1.5 text-xs leading-5 text-slate-500">Create a workspace, then invite your developers and testers.</p>
+                    </div>
+
+                    <div id="developerSkillsGroup" class="hidden">
+                        <label class="mb-2 block text-sm font-semibold text-[#111827]" for="signupSkills">Your developer skills</label>
+                        <input type="text" id="signupSkills" name="skills" value="{{ old('skills') }}" maxlength="255" placeholder="e.g. PHP, Laravel, MySQL"
+                               class="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#111827] outline-none transition placeholder:text-slate-400 hover:border-slate-400 focus:border-indigo-600 focus:ring-4 focus:ring-indigo-600/10">
+                        <p class="mt-1.5 text-xs leading-5 text-slate-500">Type skills separated by commas. Your project teammates can see them on your profile.</p>
+                        <div class="mt-2 flex flex-wrap gap-2" aria-label="Suggested skills">
+                            @foreach(['PHP', 'Laravel', 'JavaScript', 'React', 'Python', 'Java', 'MySQL', 'API'] as $skill)
+                                <button type="button" data-skill="{{ $skill }}" class="rounded-full border border-indigo-100 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">+ {{ $skill }}</button>
+                            @endforeach
+                        </div>
                     </div>
 
                     <div>
@@ -98,15 +111,20 @@
         const signupRole = document.getElementById('signupRole');
         const signupRoleHint = document.getElementById('signupRoleHint');
         const signupSubmitText = document.getElementById('signupSubmitText');
+        const developerSkillsGroup = document.getElementById('developerSkillsGroup');
+        const signupSkills = document.getElementById('signupSkills');
 
         function updateSignupRoleCopy() {
             if (signupRole.value === 'manager') {
+                developerSkillsGroup.classList.add('hidden'); signupSkills.required = false;
                 signupRoleHint.textContent = 'Create a workspace, then invite your developers and testers.';
                 signupSubmitText.textContent = 'Create workspace';
             } else if (signupRole.value === 'developer') {
+                developerSkillsGroup.classList.remove('hidden'); signupSkills.required = true;
                 signupRoleHint.textContent = 'Create your account, then ask your project manager to add this email to a project.';
                 signupSubmitText.textContent = 'Create developer account';
             } else {
+                developerSkillsGroup.classList.add('hidden'); signupSkills.required = false;
                 signupRoleHint.textContent = 'Create your account, then ask your project manager to add this email to a project.';
                 signupSubmitText.textContent = 'Create tester account';
             }
@@ -114,6 +132,13 @@
 
         signupRole.addEventListener('change', updateSignupRoleCopy);
         updateSignupRoleCopy();
+
+        document.querySelectorAll('[data-skill]').forEach((button) => button.addEventListener('click', () => {
+            const skills = signupSkills.value.split(',').map((skill) => skill.trim()).filter(Boolean);
+            if (!skills.some((skill) => skill.toLowerCase() === button.dataset.skill.toLowerCase())) skills.push(button.dataset.skill);
+            signupSkills.value = skills.join(', ');
+            signupSkills.focus();
+        }));
 
         document.querySelectorAll('[data-password-target]').forEach((button) => {
             const input = document.getElementById(button.dataset.passwordTarget);

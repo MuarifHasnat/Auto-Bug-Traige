@@ -43,7 +43,9 @@ class BugController extends Controller
     public function teamMemberPhoto(int $id): \Symfony\Component\HttpFoundation\BinaryFileResponse
     {
         $projectId = $this->currentProjectId();
-        abort_unless(in_array($id, $this->projectParticipantIds($projectId), true), 404);
+        $canViewPhoto = Auth::user()?->role === 'manager'
+            || in_array($id, $this->projectParticipantIds($projectId), true);
+        abort_unless($canViewPhoto, 404);
         $path = \App\Models\User::query()->whereKey($id)->value('profile_photo_path');
         abort_unless($path && Storage::disk('public')->exists($path), 404);
 
@@ -57,8 +59,13 @@ class BugController extends Controller
         $accessibleProjectIds = $this->accessibleProjects()->pluck('id')->map(fn ($projectId) => (int) $projectId)->all();
         $isProjectMember = DB::table('project_members')->whereIn('project_id', $accessibleProjectIds)->where('user_id', $id)->exists()
             || DB::table('projects')->whereIn('id', $accessibleProjectIds)->where('manager_id', $id)->exists();
-        abort_unless($id === (int) Auth::id() || $isProjectMember, 403);
-        $profile = \App\Models\User::query()->select(['id', 'name', 'email', 'phone', 'role', 'profile_photo_path', 'last_seen_at'])->findOrFail($id);
+        abort_unless(Auth::user()?->role === 'manager' || $id === (int) Auth::id() || $isProjectMember, 403);
+        $profile = \App\Models\User::query()->select(['id', 'name', 'email', 'phone', 'role', 'skills', 'profile_photo_path', 'last_seen_at'])->findOrFail($id);
+        if ($profile->role === 'developer' && !$profile->skills) {
+            $profile->skills = DB::table('developers')
+                ->whereIn('project_id', DB::table('project_members')->where('user_id', $id)->select('project_id'))
+                ->where('name', $profile->name)->value('skills') ?? '';
+        }
         $profilePhotoUrl = $profile->id === Auth::id() ? route('profile.photo') : route('team-members.photo', $profile->id);
         return view('shared_profile', compact('profile', 'profilePhotoUrl'));
     }
@@ -73,10 +80,12 @@ class BugController extends Controller
     public function updateProfile(Request $request): RedirectResponse
     {
         $user = Auth::user();
+        $previousName = $user->name;
         $data = $request->validate([
             'name' => ['required', 'string', 'max:100'],
             'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
             'phone' => ['nullable', 'string', 'max:30'],
+            'skills' => [$user->role === 'developer' ? 'required' : 'nullable', 'string', 'max:255'],
             'profile_photo' => ['nullable', 'image', 'max:2048'],
         ]);
         if ($request->hasFile('profile_photo')) {
@@ -84,7 +93,13 @@ class BugController extends Controller
             $data['profile_photo_path'] = $request->file('profile_photo')->store('profile-photos', 'public');
         }
         unset($data['profile_photo']);
+        if ($user->role !== 'developer') unset($data['skills']);
+        elseif (isset($data['skills'])) $data['skills'] = strtolower($data['skills']);
         $user->update($data);
+        if ($user->role === 'developer' && isset($data['skills'])) {
+            DB::table('developers')->whereIn('project_id', DB::table('project_members')->where('user_id', $user->id)->select('project_id'))
+                ->where('name', $previousName)->update(['name' => $user->name, 'skills' => $data['skills'], 'updated_at' => now()]);
+        }
         $request->session()->put('manager_name', $user->name);
         if ($request->hasFile('profile_photo')) $user->refresh();
         return back()->with('success', 'Profile updated successfully.');
@@ -105,11 +120,6 @@ class BugController extends Controller
         return back()->with('password_success', 'Your password has been changed successfully.');
     }
 
-    public function landingPage(): View
-    {
-        return view('landing');
-    }
-
     public function signupPage(): View
     {
         return view('signup');
@@ -122,6 +132,7 @@ class BugController extends Controller
             'manager_email' => ['required', 'email', 'max:255', 'unique:users,email'],
             'role' => ['required', Rule::in(['manager', 'developer', 'tester'])],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
+            'skills' => [$request->input('role') === 'developer' ? 'required' : 'nullable', 'string', 'max:255'],
         ]);
 
         $user = \App\Models\User::create([
@@ -129,6 +140,7 @@ class BugController extends Controller
             'email' => $data['manager_email'],
             'role' => $data['role'],
             'password' => $data['password'],
+            'skills' => strtolower($data['skills'] ?? ''),
         ]);
 
         Auth::login($user);
@@ -412,7 +424,7 @@ class BugController extends Controller
         $registeredAccounts = \App\Models\User::query()
             ->whereIn('role', ['tester', 'developer'])
             ->orderBy('name')
-            ->get(['id', 'name', 'email', 'role']);
+            ->get(['id', 'name', 'email', 'role', 'skills', 'profile_photo_path']);
         $assignedAccountIds = $teamMembers->pluck('id')->all();
 
         return view('add_developers', [
@@ -437,7 +449,7 @@ class BugController extends Controller
         $currentProject = $projects->firstWhere('id', $projectId);
         $members = \App\Models\User::query()->whereIn('id', $this->projectParticipantIds($projectId))
             ->orderByRaw("CASE role WHEN 'manager' THEN 0 WHEN 'developer' THEN 1 ELSE 2 END")
-            ->orderBy('name')->get(['id', 'name', 'email', 'phone', 'role', 'profile_photo_path', 'last_seen_at']);
+            ->orderBy('name')->get(['id', 'name', 'email', 'phone', 'role', 'skills', 'profile_photo_path', 'last_seen_at']);
         $developerSkills = DB::table('developers')->where('project_id', $projectId)->pluck('skills', 'name');
         $unreadNotificationCount = Auth::user()->unreadNotifications()->count();
 
@@ -543,7 +555,7 @@ class BugController extends Controller
                     DB::table('developers')->updateOrInsert(
                         ['project_id' => $projectId, 'name' => $existingUser->name],
                         [
-                            'skills' => strtolower($data['skills'] ?? ''),
+                            'skills' => strtolower($data['skills'] ?: ($existingUser->skills ?? '')),
                             'active_tasks' => 0,
                             'capacity' => $data['capacity'] ?? 5,
                             'created_at' => now(),
@@ -571,6 +583,7 @@ class BugController extends Controller
                 'email' => $data['email'],
                 'role' => $data['role'],
                 'password' => $data['password'],
+                'skills' => strtolower($data['skills'] ?? ''),
             ]);
             DB::table('project_members')->insert([
                 'project_id' => $projectId,
@@ -581,7 +594,7 @@ class BugController extends Controller
                 DB::table('developers')->insert([
                     'project_id' => $projectId,
                     'name' => $member->name,
-                    'skills' => strtolower($data['skills'] ?? ''),
+                    'skills' => strtolower($member->skills ?: ($data['skills'] ?? '')),
                     'active_tasks' => 0,
                     'capacity' => $data['capacity'] ?? 5,
                     'created_at' => now(),

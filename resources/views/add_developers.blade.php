@@ -42,6 +42,13 @@
             </div>
         @endif
 
+        @if(session('error'))
+            <div class="flex items-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900 shadow-xs" role="alert">
+                <span class="font-bold text-amber-700" aria-hidden="true">!</span>
+                <span>{{ session('error') }}</span>
+            </div>
+        @endif
+
         @if(isset($errors) && $errors->any())
             <div class="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-800 flex items-center gap-2.5 shadow-xs">
                 <span class="text-rose-600 font-bold">⚠</span>
@@ -55,20 +62,20 @@
             <div class="lg:col-span-12 space-y-6">
                 <!-- Developer Skill & Capacity Grid -->
                 <div class="rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-sm">
-                    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-4 mb-5">
+                    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-5 mb-5">
                         <div>
                             <div class="flex items-center gap-2">
-                                <h3 class="text-base font-bold text-[#0F172A]">Team Skill & Capacity Grid</h3>
-                                <span class="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-xs font-bold text-indigo-700 font-mono-code">
+                                <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-lg" aria-hidden="true">✦</span>
+                                <h3 class="text-lg font-extrabold tracking-tight text-[#0F172A]">Team skills &amp; workload</h3>
+                                <span class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
                                     {{ $developers->count() + $teamMembers->where('role', 'tester')->count() }} Profiles
                                 </span>
                             </div>
-                            <p class="text-xs text-[#64748B] mt-0.5">Developer skills and capacity, alongside QA tester profiles assigned to this project.</p>
+                            <p class="mt-1 pl-12 text-sm text-[#64748B]">See each developer’s skills and active workload, alongside your QA team.</p>
                         </div>
                     </div>
 
-                    <!-- 2-Column Cards Grid -->
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
                         @foreach($developers as $dev)
                             @php
                                 $taskCount = (int) $dev->active_tasks;
@@ -91,25 +98,20 @@
                                 }
                                 $skillsArray = array_filter(array_map('trim', preg_split('/[\s,]+/', $dev->skills)));
                             @endphp
-                            <div class="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4.5 shadow-xs card-hover-lift flex flex-col justify-between relative">
+                            <article class="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md">
                                 <div>
-                                    <!-- Header: Avatar + Name + Edit/Delete with Safe Confirm Popover -->
-                                    <div class="flex items-start justify-between gap-2 border-b border-[#E2E8F0] pb-3">
+                                    <div class="flex items-center justify-between gap-3 border-b border-slate-100 pb-4">
                                         <div class="flex items-center gap-3">
-                                            <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-600 text-white font-bold text-sm shadow-xs uppercase">
+                                            <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-blue-500 text-sm font-extrabold uppercase text-white shadow-sm">
                                                 {{ strtoupper(substr($dev->name, 0, 2)) }}
                                             </div>
-                                            <div>
-                                                <h4 class="font-bold text-sm text-[#0F172A] leading-snug">{{ $dev->name }}</h4>
-                                                <span class="rounded px-1.5 py-0.5 text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 font-mono-code">
-                                                    Developer
-                                                </span>
+                                            <div class="min-w-0">
+                                                <h4 class="truncate text-base font-bold leading-tight text-slate-900">{{ $dev->name }}</h4>
+                                                <span class="mt-1 inline-flex rounded-full border border-blue-100 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">Developer</span>
                                             </div>
                                         </div>
-
-                                        <!-- Safe Delete Trigger -->
-                                        <button type="button" onclick="toggleDeleteConfirm({{ $dev->id }})" title="Remove Developer" class="text-slate-400 hover:text-rose-600 transition p-1 text-xs">
-                                            ✕
+                                        <button type="button" onclick="toggleDeleteConfirm({{ $dev->id }})" title="Remove developer" aria-label="Remove {{ $dev->name }}" class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-400 transition hover:bg-rose-50 hover:text-rose-600">
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 7h14M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
                                         </button>
                                     </div>
 
@@ -132,73 +134,61 @@
                                     </div>
 
                                     <!-- Skill Matrix Section: Monospace Badges -->
-                                    <div class="mt-3.5">
-                                        <p class="text-[10px] font-bold uppercase tracking-wider text-[#64748B] mb-1.5">Skill Matrix Keywords:</p>
+                                    <div class="mt-4 min-h-[82px] rounded-xl bg-slate-50 p-3.5">
+                                        <p class="mb-2 text-[10px] font-bold uppercase tracking-[.12em] text-slate-500">Skills</p>
                                         <div class="flex flex-wrap gap-1.5">
                                             @forelse($skillsArray as $skill)
-                                                <span class="rounded-md bg-white border border-[#CBD5E1] px-2 py-0.5 text-[11px] font-mono-code font-semibold text-[#334155]">
+                                                <span class="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700">
                                                     {{ $skill }}
                                                 </span>
                                             @empty
-                                                <span class="text-xs text-slate-400 italic">No skills registered</span>
+                                                <span class="text-xs italic text-slate-400">No skills added yet</span>
                                             @endforelse
                                         </div>
                                     </div>
                                 </div>
 
-                                <!-- AI Workload Bar (0-2 Green, 3-4 Yellow, 5+ Red) -->
-                                <div class="mt-5 pt-3 border-t border-[#E2E8F0]">
-                                    <div class="flex items-center justify-between text-xs mb-1.5">
-                                        <span class="font-bold text-[#0F172A]">{{ $taskCount }} / {{ $capacity }} Active Bugs</span>
-                                        <span class="rounded-full px-2 py-0.5 text-[10px] font-bold border {{ $bgBadge }} {{ $textColor }}">
+                                <div class="mt-4 border-t border-slate-100 pt-4">
+                                    <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+                                        <span class="text-sm font-bold text-slate-900">{{ $taskCount }} <span class="font-medium text-slate-500">/ {{ $capacity }} active bugs</span></span>
+                                        <span class="rounded-full border px-2.5 py-1 text-[10px] font-bold leading-tight {{ $bgBadge }} {{ $textColor }}">
                                             {{ $statusText }}
                                         </span>
                                     </div>
-                                    <div class="h-2 w-full rounded-full bg-[#E2E8F0] overflow-hidden">
-                                        <div class="h-2 rounded-full {{ $barColor }} transition-all duration-500" style="width: {{ min(100, max(8, $taskCount * 20)) }}%"></div>
+                                    <div class="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                                        <div class="h-full rounded-full {{ $barColor }} transition-all duration-500" style="width: {{ min(100, max(8, $taskCount * 20)) }}%"></div>
                                     </div>
 
-                                    <!-- Inline Edit Form -->
-                                    <form action="/developers/{{ $dev->id }}" method="POST" class="mt-3 flex items-center gap-1.5">
-                                        @csrf
-                                        @method('PUT')
-                                        <input type="hidden" name="name" value="{{ $dev->name }}">
-                                        <input type="text" name="skills" value="{{ $dev->skills }}" required placeholder="Edit skills..." 
-                                               class="min-w-0 flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-mono-code text-[#0F172A] outline-none focus:border-indigo-600">
-                                        <input type="number" name="capacity" value="{{ $capacity }}" min="1" max="100" required aria-label="Maximum active issues" class="w-16 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-[11px]">
-                                        <button type="submit" class="rounded-lg bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition">
-                                            Save
-                                        </button>
-                                    </form>
+                                    <p class="mt-3 text-xs text-slate-400">Skills and capacity are managed from the developer profile.</p>
                                 </div>
-                            </div>
+                            </article>
                         @endforeach
                         @foreach($teamMembers->where('role', 'tester') as $tester)
-                            <article class="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4.5 shadow-xs card-hover-lift flex flex-col justify-between relative">
-                                <div class="flex items-start justify-between gap-2 border-b border-[#E2E8F0] pb-3">
+                            <article class="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-purple-200 hover:shadow-md">
+                                <div class="flex items-center justify-between gap-3 border-b border-slate-100 pb-4">
                                     <div class="flex min-w-0 items-center gap-3">
-                                        <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-sm font-bold uppercase text-white shadow-xs">
+                                        <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-500 text-sm font-extrabold uppercase text-white shadow-sm">
                                             @if($tester->profile_photo_path)<img src="{{ route('team-members.photo', $tester->id) }}" alt="{{ $tester->name }}" class="h-full w-full object-cover">@else{{ strtoupper(substr($tester->name, 0, 2)) }}@endif
                                         </div>
                                         <div class="min-w-0">
-                                            <h4 class="truncate text-sm font-bold leading-snug text-[#0F172A]">{{ $tester->name }}</h4>
-                                            <span class="rounded border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[10px] font-bold text-purple-700">Tester</span>
-                                            <p class="mt-1 truncate text-[11px] text-slate-500">{{ $tester->email }}</p>
+                                            <h4 class="truncate text-base font-bold leading-tight text-slate-900">{{ $tester->name }}</h4>
+                                            <span class="mt-1 inline-flex rounded-full border border-purple-100 bg-purple-50 px-2.5 py-0.5 text-[11px] font-semibold text-purple-700">QA Tester</span>
                                         </div>
                                     </div>
                                     <form action="{{ route('team-members.remove', $tester->id) }}" method="POST" onsubmit="return confirm('Remove this tester from the project?')">
                                         @csrf @method('DELETE')
-                                        <button type="submit" title="Remove tester from project" aria-label="Remove {{ $tester->name }} from project" class="rounded-lg p-1 text-xs text-slate-400 transition hover:bg-rose-50 hover:text-rose-600">✕</button>
+                                        <button type="submit" title="Remove tester from project" aria-label="Remove {{ $tester->name }} from project" class="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 transition hover:bg-rose-50 hover:text-rose-600">✕</button>
                                     </form>
                                 </div>
-                                <div class="mt-3.5">
-                                    <p class="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#64748B]">QA profile</p>
-                                    <p class="text-xs text-slate-600">Can report bugs, review issues, and verify fixes for this project.</p>
+                                <div class="mt-4 flex-1 rounded-xl bg-purple-50/70 p-3.5">
+                                    <p class="text-[10px] font-bold uppercase tracking-[.12em] text-purple-700">QA contributor</p>
+                                    <p class="mt-2 text-sm leading-6 text-slate-600">Reports bugs, reviews issues, and verifies fixes for this project.</p>
+                                    <p class="mt-2 truncate text-xs text-slate-500">{{ $tester->email }}</p>
                                 </div>
                             </article>
                         @endforeach
                         @if($developers->isEmpty() && $teamMembers->where('role', 'tester')->isEmpty())
-                            <div class="col-span-2 rounded-2xl border border-dashed border-[#CBD5E1] py-10 text-center text-xs text-[#64748B]">
+                            <div class="col-span-full rounded-2xl border border-dashed border-[#CBD5E1] py-10 text-center text-sm text-[#64748B]">
                                 No developer or tester profiles are assigned to this project yet.
                             </div>
                         @endif
@@ -222,8 +212,8 @@
                                     <span class="rounded-full px-2 py-0.5 text-[10px] font-bold {{ $member->role === 'developer' ? 'bg-blue-50 text-blue-700 border border-blue-200' : 'bg-purple-50 text-purple-700 border border-purple-200' }}">
                                         {{ ucfirst($member->role) }}
                                     </span>
-                                    @if($member->role === 'tester' && auth()->user()?->role === 'manager')
-                                        <form action="{{ route('team-members.remove', $member->id) }}" method="POST" onsubmit="return confirm('Remove this tester from the current project?')">
+                                    @if(auth()->user()?->role === 'manager')
+                                        <form action="{{ route('team-members.remove', $member->id) }}" method="POST" onsubmit="return confirm('Remove this {{ $member->role }} from the current project?')">
                                             @csrf
                                             @method('DELETE')
                                             <button type="submit" class="rounded-lg border border-rose-200 px-2 py-1 text-[10px] font-semibold text-rose-700 transition hover:bg-rose-50" aria-label="Remove {{ $member->name }} from project">Remove</button>
@@ -258,10 +248,12 @@
                         @forelse($registeredAccounts as $account)
                             @php($isProjectMember = in_array($account->id, $assignedAccountIds, true))
                             <article data-workspace-account data-role="{{ $account->role }}" data-search="{{ strtolower($account->name.' '.$account->email) }}" class="flex min-w-0 items-center justify-between gap-4 rounded-2xl border {{ $isProjectMember ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200 bg-white' }} p-4 transition hover:border-indigo-200 hover:shadow-sm sm:p-5">
-                                <div class="flex min-w-0 items-center gap-3">
-                                    <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl {{ $account->role === 'developer' ? 'bg-gradient-to-br from-sky-500 to-blue-600' : 'bg-gradient-to-br from-emerald-500 to-teal-600' }} text-sm font-extrabold text-white">{{ strtoupper(substr($account->name, 0, 2)) }}</span>
-                                    <div class="min-w-0"><h3 class="truncate text-base font-bold text-slate-900">{{ $account->name }}</h3><p class="truncate font-mono text-sm text-slate-400">{{ $account->email }}</p><span class="mt-2 inline-flex rounded-md border px-2 py-0.5 text-xs font-semibold {{ $account->role === 'developer' ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700' }}">{{ $account->role === 'tester' ? 'QA Tester' : 'Developer' }}</span></div>
-                                </div>
+                                <a href="{{ route('profile.public', $account->id) }}" class="flex min-w-0 items-center gap-3 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500" aria-label="View {{ $account->name }}'s profile">
+                                    <span class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl {{ $account->role === 'developer' ? 'bg-gradient-to-br from-sky-500 to-blue-600' : 'bg-gradient-to-br from-emerald-500 to-teal-600' }} text-sm font-extrabold text-white">
+                                        @if($account->profile_photo_path)<img src="{{ route('team-members.photo', $account->id) }}" alt="" class="h-full w-full object-cover">@else{{ strtoupper(substr($account->name, 0, 2)) }}@endif
+                                    </span>
+                                    <span class="min-w-0"><span class="block truncate text-base font-bold text-slate-900">{{ $account->name }}</span><span class="block truncate font-mono text-sm text-slate-400">{{ $account->email }}</span><span class="mt-2 inline-flex rounded-md border px-2 py-0.5 text-xs font-semibold {{ $account->role === 'developer' ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700' }}">{{ $account->role === 'tester' ? 'QA Tester' : 'Developer' }}</span></span>
+                                </a>
                                 @if($isProjectMember)
                                     <span class="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm font-bold text-emerald-700"><span aria-hidden="true">✓</span> Assigned</span>
                                 @else

@@ -18,7 +18,7 @@
             <section><p class="text-[11px] font-bold uppercase tracking-[.18em] text-indigo-600">{{ $currentProject?->name ?? 'Project' }}</p><h1 class="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">Project team</h1><p class="mt-1 text-sm text-slate-500">People assigned to this project and how to reach them.</p></section>
             <section class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label="Project members">
                 @forelse($members as $member)
-                    @php($skills = $developerSkills[$member->name] ?? '')
+                    @php($skills = $member->skills ?: ($developerSkills[$member->name] ?? ''))
                     @php($isOnline = $member->id === auth()->id() || ($member->last_seen_at && $member->last_seen_at->gt(now()->subMinutes(3))))
                     <a href="{{ route('profile.public', $member->id) }}" class="block rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-indigo-200 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-500" aria-label="View {{ $member->name }}'s profile">
                         <div class="flex items-center gap-3">

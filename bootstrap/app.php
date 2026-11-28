@@ -22,5 +22,13 @@ return Application::configure(basePath: dirname(__DIR__))
             if ($request->isMethod('post') && $request->is('login')) {
                 return redirect()->route('login')->with('login_session_expired', true);
             }
+
+            if ($request->is(['team-members', 'team-members/*', 'developers/*', 'add-developers'])) {
+                $referer = $request->headers->get('referer');
+                $refererHost = $referer ? parse_url($referer, PHP_URL_HOST) : null;
+                $destination = $refererHost === $request->getHost() ? $referer : url('/add-developers');
+
+                return redirect($destination)->with('error', 'Your page session expired. Refresh the page and try again.');
+            }
         });
     })->create();

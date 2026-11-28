@@ -5,7 +5,7 @@ use App\Http\Controllers\BugController;
 use App\Http\Controllers\EvaluationController;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', [BugController::class, 'landingPage'])->name('landing');
+Route::get('/', fn () => redirect(auth()->check() ? '/dashboard' : '/login'))->name('home');
 Route::get('/signup', [BugController::class, 'signupPage'])->name('signup');
 Route::post('/signup', [BugController::class, 'handleSignup']);
 Route::get('/login', [BugController::class, 'loginPage'])->name('login');

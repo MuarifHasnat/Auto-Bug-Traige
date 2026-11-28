@@ -41,6 +41,18 @@
                         <h2 class="mt-5 text-2xl font-extrabold text-slate-950">{{ auth()->user()->name }}</h2>
                         <p class="mt-1 break-all text-sm text-slate-500">{{ auth()->user()->email }}</p>
                         <span class="mt-4 inline-flex items-center gap-2 rounded-full border border-purple-200 bg-purple-50 px-4 py-2 text-sm font-bold text-purple-700"><span aria-hidden="true">♢</span>{{ ucfirst(auth()->user()->role) }}</span>
+                        @if(auth()->user()->role === 'developer')
+                            <div class="mt-5 border-t border-slate-100 pt-4 text-left">
+                                <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Developer skills</h3>
+                                <div class="mt-3 flex flex-wrap gap-2">
+                                    @forelse(array_filter(array_map('trim', explode(',', auth()->user()->skills ?? ''))) as $skill)
+                                        <span class="rounded-full border border-indigo-100 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">{{ $skill }}</span>
+                                    @empty
+                                        <span class="text-sm text-slate-500">Add your skills below to show them on your profile.</span>
+                                    @endforelse
+                                </div>
+                            </div>
+                        @endif
                         <div class="mt-6 border-t border-slate-100 pt-5">
                             <button type="button" id="changePhotoTextButton" class="rounded-xl bg-indigo-50 px-5 py-3 text-sm font-bold text-indigo-700 hover:bg-indigo-100">📷 Change photo</button>
                         </div>
@@ -71,6 +83,18 @@
                             <label class="block text-sm font-bold text-slate-700">Full name <span class="text-rose-500">*</span><input name="name" required maxlength="100" value="{{ old('name', auth()->user()->name) }}" class="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-base font-medium text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-50"></label>
                             <label class="block text-sm font-bold text-slate-700">Email address<input name="email" type="email" required value="{{ old('email', auth()->user()->email) }}" class="mt-2 w-full rounded-xl border border-slate-200 bg-slate-100 px-4 py-3 text-base font-medium text-slate-700 outline-none focus:border-indigo-500"><span class="mt-1 block text-xs font-normal text-slate-400">Used to sign in to your account.</span></label>
                             <label class="block text-sm font-bold text-slate-700">Phone number<input name="phone" type="tel" maxlength="30" value="{{ old('phone', auth()->user()->phone) }}" placeholder="Add a contact number" class="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-base font-medium text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-50"></label>
+                            @if(auth()->user()->role === 'developer')
+                                <div class="md:col-span-2">
+                                    <label class="block text-sm font-bold text-slate-700" for="profileSkillsInput">Developer skills</label>
+                                    <input id="profileSkillsInput" name="skills" required maxlength="255" value="{{ old('skills', auth()->user()->skills) }}" placeholder="PHP, Laravel, MySQL" class="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-base font-medium text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-50">
+                                    <span class="mt-1 block text-xs font-normal text-slate-400">Add skills with the buttons or type your own, separated by commas. Project teammates can view them on your profile.</span>
+                                    <div class="mt-3 flex flex-wrap gap-2" aria-label="Suggested developer skills">
+                                        @foreach(['PHP', 'Laravel', 'JavaScript', 'React', 'Python', 'Java', 'MySQL', 'API'] as $skill)
+                                            <button type="button" data-profile-skill="{{ $skill }}" class="rounded-full border border-indigo-100 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100">+ {{ $skill }}</button>
+                                        @endforeach
+                                    </div>
+                                </div>
+                            @endif
                             <div class="text-sm font-bold text-slate-700">Assigned role<div class="mt-2 flex min-h-[50px] items-center justify-between rounded-xl border border-slate-200 bg-slate-100 px-4 text-base font-semibold text-slate-700"><span>{{ ucfirst(auth()->user()->role) }}</span><span class="text-xs font-medium text-slate-400">Managed by your workspace</span></div></div>
                         </div>
                         <div class="flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-6">
@@ -112,6 +136,13 @@
 </div>
 <script>
     const photoInput = document.getElementById('profilePhotoInput');
+    const profileSkillsInput = document.getElementById('profileSkillsInput');
+    document.querySelectorAll('[data-profile-skill]').forEach((button) => button.addEventListener('click', () => {
+        const skills = (profileSkillsInput?.value || '').split(',').map((skill) => skill.trim()).filter(Boolean);
+        if (!skills.some((skill) => skill.toLowerCase() === button.dataset.profileSkill.toLowerCase())) skills.push(button.dataset.profileSkill);
+        profileSkillsInput.value = skills.join(', ');
+        profileSkillsInput.focus();
+    }));
     const photoPreview = document.getElementById('profilePhotoPreview');
     const openPhotoPicker = () => photoInput?.click();
     document.getElementById('changePhotoButton')?.addEventListener('click', openPhotoPicker);
