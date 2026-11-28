@@ -1396,9 +1396,8 @@ class BugController extends Controller
                 'recommended_assignee' => null,
                 'sentiment' => 'neutral',
                 'sentiment_score' => 0,
-                // PostgreSQL expects boolean SQL literals; PDO may bind PHP booleans as integers.
-                'blocker_signal' => DB::raw('false'),
-                'is_duplicate' => DB::raw('false'),
+                'blocker_signal' => false,
+                'is_duplicate' => false,
                 'duplicate_of' => null,
                 'screenshot_path' => $screenshotPath,
                 'source_file_path' => $sourceFilePath,
