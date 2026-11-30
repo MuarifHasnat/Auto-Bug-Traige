@@ -1106,14 +1106,14 @@ class BugController extends Controller
         abort_unless(in_array(Auth::user()?->role, ['manager', 'developer', 'tester'], true), 403);
 
         $projectId = $this->currentProjectId();
-        $this->ensureProjectWorkflow($projectId);
+        $workflowStatuses = Cache::remember("proj:{$projectId}:workflow_statuses", 60, fn () => $this->ensureProjectWorkflow($projectId));
         $bug = DB::table('bugs')->where('project_id', $projectId)->where('id', $id)->firstOrFail();
         $bug->triage = json_decode($bug->triage_result ?: '', true) ?: [];
-        $projectRepo = DB::table('projects')->where('id', $projectId)->value('github_repo') ?: session('github_repo');
+        $projectRepo = Cache::remember("proj:{$projectId}:github_repo", 30, fn () => DB::table('projects')->where('id', $projectId)->value('github_repo')) ?: session('github_repo');
 
-        // Dynamically resolve culprit files if not yet resolved
+        // Dynamically resolve culprit files if not yet resolved (skip while background triage is still running)
         $existingFiles = $bug->triage['code_help']['suspected_files'] ?? ($bug->triage['suspected_files'] ?? null);
-        if ($existingFiles === null && !empty($projectRepo)) {
+        if ($existingFiles === null && !empty($projectRepo) && !in_array($bug->triage_state, ['queued', 'running'], true)) {
             $resolvedFiles = $this->resolveSuspectedFilesForBug($bug, $projectRepo);
             $bug->triage['code_help']['suspected_files'] = $resolvedFiles;
             $bug->triage['suspected_files'] = $resolvedFiles;
@@ -1124,13 +1124,16 @@ class BugController extends Controller
         }
 
         $comments = DB::table('bug_comments')->where('project_id', $projectId)->where('bug_id', $id)->orderBy('created_at')->get();
-        $activities = DB::table('bug_activities')->where('project_id', $projectId)->where('bug_id', $id)->orderByDesc('created_at')->orderByDesc('id')->get();
+        $activities = DB::table('bug_activities')->where('project_id', $projectId)->where('bug_id', $id)->orderByDesc('created_at')->orderByDesc('id')->limit(50)->get();
         $clarifications = DB::table('bug_clarification_requests')->where('project_id', $projectId)->where('bug_id', $id)->orderBy('created_at')->get();
         $isWatching = DB::table('bug_watchers')->where('bug_id', $id)->where('user_id', Auth::id())->exists();
-        $projectMembers = $this->projectParticipants($projectId);
-        $developers = DB::table('developers')->where('project_id', $projectId)->orderBy('name')->get();
-        $workflowStatuses = DB::table('project_workflow_statuses')->where('project_id', $projectId)->orderBy('position')->get();
-        $transitions = DB::table('project_workflow_transitions')->where('project_id', $projectId)->where('from_status', $bug->status)->pluck('to_status')->all();
+        $projectMembers = Cache::remember("proj:{$projectId}:participants", 30, fn () => $this->projectParticipants($projectId));
+        $developers = Cache::remember("proj:{$projectId}:developers", 30, fn () => DB::table('developers')->where('project_id', $projectId)->orderBy('name')->get());
+        $transitions = Cache::remember(
+            "proj:{$projectId}:transitions:" . md5((string) $bug->status),
+            60,
+            fn () => DB::table('project_workflow_transitions')->where('project_id', $projectId)->where('from_status', $bug->status)->pluck('to_status')->all()
+        );
         $triageMetric = DB::table('bug_triage_metrics')->where('project_id', $projectId)->where('bug_id', $id)->first();
         $assistantMessages = DB::table('bug_assistant_messages')
             ->where('project_id', $projectId)
@@ -1138,7 +1141,8 @@ class BugController extends Controller
             ->orderBy('id')
             ->limit(40)
             ->get(['id', 'user_id', 'role', 'content', 'created_at']);
-        $projects = $this->accessibleProjects();
+        $userId = (int) Auth::id();
+        $projects = Cache::remember("user:{$userId}:accessible_projects", 30, fn () => $this->accessibleProjects());
 
         return view('bug_details', compact(
             'bug', 'comments', 'activities', 'clarifications', 'isWatching',
