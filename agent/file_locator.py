@@ -1047,26 +1047,28 @@ def _locate_with_groq(
         f"\nRepository File List (Choose ONLY from these {len(candidate_sample)} files):\n"
         + "\n".join(candidate_sample) + "\n\n"
         f"Select the top {min(limit, len(candidate_sample))} most relevant culprit files.\n"
+        "Prefer the exact screen, viewmodel, or handler where the visible UI elements and button/action in the bug report or screenshot live (e.g. a Detail screen rather than unrelated Admin/Report/History screens).\n"
         "Return a JSON object with a 'culprits' key containing a list of objects with this schema:\n"
         '{\n  "culprits": [\n    {\n      "path": "exact path from candidate list",\n      "confidence": 92,\n      "reason": "Detailed technical explanation"\n    }\n  ]\n}\n'
         "Return JSON only without markdown formatting."
     )
 
-    configured_model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
-    candidate_models = list(dict.fromkeys([configured_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]))
+    configured_model = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")
+    candidate_models = list(dict.fromkeys([configured_model, "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]))
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     for model_name in candidate_models:
         try:
-            body = {
+            body: Dict[str, Any] = {
                 "model": model_name,
                 "messages": [
                     {"role": "system", "content": "You are an expert AI root-cause localization agent. Output JSON only."},
                     {"role": "user", "content": prompt}
                 ],
-                "response_format": {"type": "json_object"},
                 "temperature": 0.1
             }
+            if not model_name.startswith("openai/"):
+                body["response_format"] = {"type": "json_object"}
             req = urllib.request.Request(
                 url,
                 data=json.dumps(body).encode("utf-8"),
@@ -1077,10 +1079,12 @@ def _locate_with_groq(
                 },
                 method="POST"
             )
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
                 res_json = json.loads(resp.read().decode("utf-8"))
-            content = res_json["choices"][0]["message"]["content"]
-            parsed_data = json.loads(content.strip())
+            content = res_json["choices"][0]["message"]["content"].strip()
+            if content.startswith("```"):
+                content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content, flags=re.IGNORECASE).strip()
+            parsed_data = json.loads(content)
             items = parsed_data.get("culprits", []) if isinstance(parsed_data, dict) else parsed_data
             if isinstance(items, list) and items:
                 valid_results = []
@@ -1095,6 +1099,8 @@ def _locate_with_groq(
                         })
                 if valid_results:
                     return valid_results[:limit]
+        except urllib.error.HTTPError:
+            continue
         except urllib.error.URLError:
             # Network is unreachable or timed out; do not hang or block subsequent requests
             break
