@@ -398,6 +398,10 @@ def analyze_report(data, progress_callback=None):
         {"path": item["path"], "branch": item["branch"], "lines": len(item["content"].splitlines())}
         for item in source_context
     ]
+    code_help["source_excerpts"] = [
+        {"path": item["path"], "branch": item["branch"], "content": item["content"][:24000]}
+        for item in source_context[:2] if item.get("content")
+    ]
     llm_analysis = analyze_report_llm(
         report={
             "title": title,
@@ -439,7 +443,8 @@ def analyze_report(data, progress_callback=None):
             code_help["suggested_fix_available"] = bool(code_help["fix_suggestions"])
 
     # Keep repository and static-analysis recommendations when the LLM is unavailable.
-    if not code_help.get("fix_suggestions"):
+    llm_no_error = bool(llm_analysis is not None and not llm_analysis.get("error") and llm_analysis.get("error_found") is False)
+    if not code_help.get("fix_suggestions") and not llm_no_error:
         if suspected_files and suspected_files[0].get("reason"):
             top_f = suspected_files[0]
             code_help["fix_suggestions"] = [

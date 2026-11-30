@@ -38,6 +38,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/workspace', [BugController::class, 'workspacePage']);
     Route::get('/my-reports', [BugController::class, 'myReportedBugsPage'])->name('my-reports.index');
     Route::get('/bugs/{id}', [BugController::class, 'showBug'])->whereNumber('id')->name('bugs.show');
+    Route::post('/bugs/{id}/fix-pr', [BugController::class, 'createFixPr'])->whereNumber('id')->name('bugs.fix-pr');
+    Route::post('/bugs/{id}/recheck-code', [BugController::class, 'recheckCode'])->whereNumber('id')->name('bugs.recheck-code');
     Route::get('/bugs/{id}/screenshot', [BugController::class, 'showScreenshot'])->whereNumber('id')->name('bugs.screenshot');
     Route::get('/bugs/{id}/report', [BugController::class, 'printableBugReport'])->whereNumber('id')->name('bugs.report');
     Route::get('/ai-agent', [BugController::class, 'aiAgentPage']);

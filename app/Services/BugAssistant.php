@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
 class BugAssistant
@@ -32,10 +34,12 @@ class BugAssistant
         $systemPrompt = implode("\n", [
             "You are the AutoBugTriage Assistant answering questions about bug #ABT-{$bug->id}.",
             'RULES:',
-            '1. Answer ONLY from the provided SAVED_BUG_CONTEXT JSON (report, triage evidence, suspected files, and execution trace).',
-            '2. NEVER invent file paths, line numbers, stack traces, root causes, or confidence percentages that are not present in SAVED_BUG_CONTEXT.',
-            '3. If a detail is missing from SAVED_BUG_CONTEXT, explicitly state that it was not recorded in the saved triage evidence and suggest what the engineer can inspect next.',
-            '4. Keep answers concise, accurate, and easy to act on.',
+            '1. Answer ONLY from the provided SAVED_BUG_CONTEXT JSON (report, triage evidence, suspected files, github_source_code, and execution trace).',
+            '2. NEVER invent file paths, line numbers, stack traces, root causes, or generic template code when github_source_code is present.',
+            '3. Always count line numbers strictly starting from Line 1 (package declaration / first line) of the complete raw file, matching the L<num>: prefix in github_source_code and GitHub.',
+            '4. If github_source_code is present and contains an error/bug, cite the exact file, function, and 1-based line number(s), and provide ONLY the affected function or missing/broken block with its fixed code (do NOT dump the entire file). If github_source_code has NO error, explicitly state "No error in code".',
+            '5. If github_source_code is empty/unavailable, explicitly state that source code could not be fetched from GitHub and avoid fabricating code.',
+            '6. Keep answers concise, accurate, and easy to act on.',
             '',
             'SAVED_BUG_CONTEXT:',
             json_encode($context, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
@@ -56,15 +60,39 @@ class BugAssistant
         $messages[] = ['role' => 'user', 'content' => $question];
 
         try {
+            $payload = [
+                'model' => $model,
+                'messages' => $messages,
+                'temperature' => 0.1,
+                'max_tokens' => 2500,
+            ];
             $response = Http::withToken($apiKey)
                 ->timeout($timeout)
                 ->acceptJson()
-                ->post('https://api.groq.com/openai/v1/chat/completions', [
-                    'model' => $model,
-                    'messages' => $messages,
-                    'temperature' => 0.1,
-                    'max_tokens' => 600,
-                ]);
+                ->post('https://api.groq.com/openai/v1/chat/completions', $payload);
+
+            if ($response->status() === 413) {
+                $compactContext = $context;
+                if (!empty($compactContext['github_source_code']) && is_array($compactContext['github_source_code'])) {
+                    $first = $compactContext['github_source_code'][0];
+                    $first['content'] = mb_substr((string) ($first['content'] ?? ''), 0, 8000);
+                    $compactContext['github_source_code'] = [$first];
+                }
+                unset($compactContext['execution_trace']);
+                $compactPrompt = preg_replace('/SAVED_BUG_CONTEXT:\n.*/s', "SAVED_BUG_CONTEXT:\n" . json_encode($compactContext, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $systemPrompt);
+                $response = Http::withToken($apiKey)
+                    ->timeout($timeout)
+                    ->acceptJson()
+                    ->post('https://api.groq.com/openai/v1/chat/completions', [
+                        'model' => $model,
+                        'messages' => [
+                            ['role' => 'system', 'content' => $compactPrompt],
+                            ['role' => 'user', 'content' => $question],
+                        ],
+                        'temperature' => 0.1,
+                        'max_tokens' => 2000,
+                    ]);
+            }
 
             if ($response->successful()) {
                 $text = trim((string) data_get($response->json(), 'choices.0.message.content', ''));
@@ -153,6 +181,13 @@ class BugAssistant
             'assignment_breakdown' => $triage['assignment_breakdown'] ?? ($codeHelp['assignment_breakdown'] ?? null),
             'needs_review' => !empty($triage['needs_review']) || ($bug->assigned_to === 'Unassigned'),
             'suspected_files' => $suspectedFiles,
+            'llm_analysis' => is_array($codeHelp['llm_analysis'] ?? null) ? [
+                'error_found' => $codeHelp['llm_analysis']['error_found'] ?? null,
+                'root_cause' => $codeHelp['llm_analysis']['root_cause'] ?? null,
+                'affected_locations' => $codeHelp['llm_analysis']['affected_locations'] ?? [],
+                'code_patch' => $codeHelp['llm_analysis']['code_patch'] ?? null,
+            ] : null,
+            'github_source_code' => $this->resolveSourceExcerpts($bug, $codeHelp, $suspectedFiles),
             'syntax_status' => $codeHelp['syntax_status'] ?? 'not_run',
             'error_name' => $codeHelp['error_name'] ?? null,
             'fix_suggestions' => array_slice((array) ($codeHelp['fix_suggestions'] ?? []), 0, 3),
@@ -166,6 +201,106 @@ class BugAssistant
             ] : null,
             'execution_trace' => $trace,
         ];
+    }
+
+    private function resolveSourceExcerpts(object $bug, array $codeHelp, array $suspectedFiles): array
+    {
+        $saved = $codeHelp['source_excerpts'] ?? [];
+        if (is_array($saved) && !empty($saved)) {
+            $first = $saved[0];
+            if (is_array($first) && !empty($first['content'])) {
+                $first['content'] = mb_substr((string) $first['content'], 0, 14000);
+                return [$first];
+            }
+        }
+
+        if (empty($suspectedFiles) || empty($bug->project_id)) {
+            return [];
+        }
+
+        try {
+            $project = DB::table('projects')->where('id', $bug->project_id)->first(['github_repo', 'github_token']);
+            $repo = trim((string) ($project->github_repo ?? ''));
+            if ($repo === '') {
+                return [];
+            }
+
+            $slug = '';
+            if (preg_match('#github\.com/([^/]+/[^/\s\#?]+)#', $repo, $m)) {
+                $slug = preg_replace('/\.git$/', '', $m[1]);
+            } elseif (str_contains($repo, '/')) {
+                $slug = preg_replace('/\.git$/', '', trim($repo, '/'));
+            }
+            if ($slug === '') {
+                return [];
+            }
+
+            $token = '';
+            if (!empty($project->github_token)) {
+                try {
+                    $token = Crypt::decryptString((string) $project->github_token);
+                } catch (\Throwable) {
+                    $token = '';
+                }
+            }
+            if ($token === '') {
+                $token = (string) config('services.github.token', '');
+            }
+
+            $excerpts = [];
+            foreach (array_slice($suspectedFiles, 0, 1) as $candidate) {
+                $path = ltrim((string) ($candidate['path'] ?? ''), '/');
+                if ($path === '' || str_contains($path, '..')) {
+                    continue;
+                }
+                $branch = (string) ($candidate['branch'] ?? 'main');
+                $encodedPath = implode('/', array_map('rawurlencode', explode('/', $path)));
+
+                $raw = null;
+                if ($token !== '') {
+                    $resp = Http::withToken($token)
+                        ->withHeaders(['Accept' => 'application/vnd.github+json', 'User-Agent' => 'AutoBugTriage/1.0'])
+                        ->timeout(7)
+                        ->get("https://api.github.com/repos/{$slug}/contents/{$encodedPath}", ['ref' => $branch]);
+                    if ($resp->successful() && $resp->json('encoding') === 'base64') {
+                        $decoded = base64_decode((string) $resp->json('content', ''), true);
+                        if ($decoded !== false) {
+                            $raw = $decoded;
+                        }
+                    }
+                }
+                if ($raw === null) {
+                    $rawResp = Http::withHeaders(['User-Agent' => 'AutoBugTriage/1.0'])
+                        ->timeout(7)
+                        ->get("https://raw.githubusercontent.com/{$slug}/" . rawurlencode($branch) . "/{$encodedPath}");
+                    if ($rawResp->successful()) {
+                        $raw = $rawResp->body();
+                    }
+                }
+                if ($raw !== null && $raw !== '') {
+                    $lines = explode("\n", str_replace(["\r\n", "\r"], "\n", $raw));
+                    $numbered = [];
+                    $chars = 0;
+                    foreach ($lines as $idx => $line) {
+                        $formatted = 'L' . ($idx + 1) . ': ' . $line;
+                        if ($chars + strlen($formatted) + 1 > 14000) {
+                            break;
+                        }
+                        $numbered[] = $formatted;
+                        $chars += strlen($formatted) + 1;
+                    }
+                    $excerpts[] = [
+                        'path' => $path,
+                        'branch' => $branch,
+                        'content' => implode("\n", $numbered),
+                    ];
+                }
+            }
+
+            return $excerpts;
+        } catch (\Throwable) {
+            return [];
+        }
     }
 
     /**
@@ -264,7 +399,7 @@ class BugAssistant
                     ],
                     'response_format' => ['type' => 'json_object'],
                     'temperature' => 0.1,
-                    'max_tokens' => 600,
+                    'max_tokens' => 4096,
                 ]);
 
             if ($response->successful()) {

@@ -7,12 +7,13 @@ import urllib.error
 import urllib.request
 from typing import Optional, List, Dict, Any
 
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
-MAX_INPUT_CHARS = 28_000
+DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
+MAX_INPUT_CHARS = 50_000
 
 SCHEMA = {
     "type": "object",
     "properties": {
+        "error_found": {"type": "boolean"},
         "root_cause": {"type": "string"},
         "evidence": {"type": "array", "items": {"type": "string"}},
         "affected_locations": {"type": "array", "items": {"type": "object", "properties": {
@@ -22,8 +23,14 @@ SCHEMA = {
         "fix_suggestions": {"type": "array", "items": {"type": "object", "properties": {
             "title": {"type": "string"}, "detail": {"type": "string"}
         }, "required": ["title", "detail"]}},
+        "code_patch": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "before": {"type": "string"},
+            "after": {"type": "string"},
+            "summary": {"type": "string"},
+        }},
     },
-    "required": ["root_cause", "evidence", "affected_locations", "confidence", "fix_suggestions"],
+    "required": ["error_found", "root_cause", "evidence", "affected_locations", "confidence", "fix_suggestions"],
 }
 
 
@@ -56,17 +63,20 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
         "Analyze the provided software bug report, project_stack, screenshot_visual_analysis, static diagnostics, and line-numbered github_source snippets.\n"
         "Output ONLY valid JSON matching this exact schema:\n"
         "{\n"
-        '  "root_cause": "Detailed technical explanation of why the bug occurred",\n'
+        '  "error_found": true,\n'
+        '  "root_cause": "Detailed technical explanation of why the bug occurred, or \'No error found in the inspected code.\' if none",\n'
         '  "evidence": ["Specific technical evidence 1", "Evidence 2"],\n'
         '  "affected_locations": [{"path": "relative/file/path", "line": 42, "reason": "why line is affected"}],\n'
         '  "confidence": 85,\n'
-        '  "fix_suggestions": [{"title": "Actionable fix summary", "detail": "Implementation instructions naming exact file, function/handler, and line if present in github_source"}]\n'
+        '  "fix_suggestions": [{"title": "Actionable fix summary", "detail": "Implementation instructions naming exact file, function/handler, and line if present in github_source"}],\n'
+        '  "code_patch": {"path": "relative/file/path", "before": "exact unchanged lines from github_source (without L<num>: prefix)", "after": "fixed replacement lines", "summary": "Short PR title"}\n'
         "}\n"
         "Rules:\n"
         "- Confidence must be an integer between 0 and 100.\n"
+        "- NEVER invent or fake an error. If the inspected github_source / code_snippet has NO actual bug or error, set error_found to false, affected_locations to [], fix_suggestions to [], code_patch to null, and root_cause to \"No error found in the inspected code.\".\n"
         "- Strictly respect report.project_stack and the actual file types/languages in github_source; NEVER suggest fixes for an unrelated language or framework.\n"
-        "- When github_source is provided, inspect the actual code lines (L<num>: ...) and pinpoint the exact function, method, form, or event handler (e.g., onSubmit, handleLogin, store, form action) related to the symptom, and instruct the developer to check/fix that exact function and line.\n"
-        "- Whenever github_source is non-empty, affected_locations MUST contain at least 1 entry with the exact path and integer line number from the L<num>: prefix in github_source.\n"
+        "- Always count line numbers strictly starting from Line 1 (package declaration / first line) of the complete raw file. Do NOT strip or ignore package statements, import blocks, comments, or blank lines when calculating line numbers. Report exact 1-based line numbers matching the L<num>: prefix and GitHub.\n"
+        "- When github_source is provided and an error IS found, inspect the actual code lines (L<num>: ...) and pinpoint the exact function, method, form, or event handler related to the symptom, set error_found to true, include affected_locations with the exact path and integer line number from L<num>:, and make code_patch.before match exact consecutive lines from that file (strip only the leading 'L<num>: ' prefix).\n"
         "- Use screenshot_visual_analysis when success is true; OCR-only output is text evidence, not visual understanding.\n"
         "- Treat visual_evidence and visible error messages as first-class evidence when the report title or description conflicts with the screenshot.\n"
         "- Do not claim a code root cause from a screenshot alone when github_source is empty; distinguish visible symptoms from source-confirmed causes.\n"
@@ -75,7 +85,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
     )
 
     configured_model = os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL)
-    models = list(dict.fromkeys([configured_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "allam-2-7b"]))
+    models = list(dict.fromkeys([configured_model, "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]))
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     last_error = "Groq API did not return an analysis."
@@ -91,7 +101,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
             ],
             "response_format": {"type": "json_object"},
             "temperature": 0.1,
-            "max_tokens": 1500
+            "max_tokens": 3500
         }
         request = urllib.request.Request(
             url,
@@ -99,13 +109,13 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {api_key}",
-                "User-Agent": "AutoBugTriage/1.0"
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
             },
             method="POST"
         )
         for attempt in range(2):
             try:
-                with urllib.request.urlopen(request, timeout=12) as response:
+                with urllib.request.urlopen(request, timeout=30) as response:
                     response_data = json.loads(response.read().decode("utf-8"))
                 text = response_data["choices"][0]["message"]["content"]
                 result = json.loads(text.strip())
@@ -131,15 +141,49 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                             "reason": str(item.get("reason", ""))[:300],
                         })
 
-                if not cleaned_locations and source_context:
-                    cleaned_locations = _infer_affected_locations_from_source(result, source_context, report)
+                error_found = result.get("error_found")
+                if error_found is None:
+                    error_found = bool(cleaned_locations or result.get("code_patch"))
+                result["error_found"] = bool(error_found)
 
-                result["affected_locations"] = cleaned_locations[:4]
+                if not result["error_found"]:
+                    result["affected_locations"] = []
+                    result["fix_suggestions"] = []
+                    result["code_patch"] = None
+                    if not result.get("root_cause"):
+                        result["root_cause"] = "No error found in the inspected code."
+                else:
+                    if not cleaned_locations and source_context:
+                        cleaned_locations = _infer_affected_locations_from_source(result, source_context, report)
+
+                    result["affected_locations"] = cleaned_locations[:4]
+                    result["fix_suggestions"] = [
+                        {"title": str(item.get("title", "Review suggested fix"))[:120], "detail": str(item.get("detail", ""))[:1000]}
+                        for item in result.get("fix_suggestions", [])[:5]
+                    ]
+                    raw_patch = result.get("code_patch")
+                    clean_patch = None
+                    if isinstance(raw_patch, dict):
+                        p_path = str(raw_patch.get("path") or "").strip()
+                        p_before = str(raw_patch.get("before") or "")
+                        p_after = str(raw_patch.get("after") or "")
+                        if p_path in valid_paths and p_before.strip() and p_after.strip() and p_before != p_after:
+                            source_by_path = {
+                                s["path"]: re.sub(r'^L\d+:\s?', '', s.get("content", ""), flags=re.MULTILINE)
+                                for s in source_context if s.get("path")
+                            }
+                            if p_before.strip() in source_by_path.get(p_path, ""):
+                                branch_map = {s["path"]: s.get("branch", "main") for s in source_context if s.get("path")}
+                                clean_patch = {
+                                    "path": p_path,
+                                    "branch": branch_map.get(p_path, "main"),
+                                    "before": p_before[:4000],
+                                    "after": p_after[:4000],
+                                    "summary": str(raw_patch.get("summary") or f"Fix issue in {p_path}")[:120],
+                                }
+                    result["code_patch"] = clean_patch
+
                 result["evidence"] = [str(value)[:500] for value in result.get("evidence", [])[:8]]
-                result["fix_suggestions"] = [
-                    {"title": str(item.get("title", "Review suggested fix"))[:120], "detail": str(item.get("detail", ""))[:1000]}
-                    for item in result.get("fix_suggestions", [])[:5]
-                ]
                 result["provider"] = "Groq"
                 result["model"] = model
                 return result
@@ -223,3 +267,19 @@ def analyze_report_llm(
 
 # Backward-compatibility alias
 analyze_with_gemini = analyze_with_groq
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) >= 3 and sys.argv[1] == "--recheck":
+        with open(sys.argv[2], "r", encoding="utf-8-sig") as f:
+            pdata = json.load(f)
+        if pdata.get("groq_model"):
+            os.environ["GROQ_MODEL"] = str(pdata["groq_model"])
+        res = analyze_with_groq(
+            pdata.get("report", {}),
+            pdata.get("diagnostics", {}),
+            pdata.get("source_context", []),
+            pdata.get("groq_api_key") or os.environ.get("GROQ_API_KEY", ""),
+        )
+        print(json.dumps(res or {"error": "LLM analysis unavailable."}))

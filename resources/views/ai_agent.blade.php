@@ -1812,7 +1812,6 @@
             file_locator: 2,
             duplicate_check: 3,
             developer_routing: 4,
-            llm_analysis: 4,
         };
         const pillNum = stepToPill[event.step];
         const status = event.status || 'started';
@@ -1901,7 +1900,7 @@
             if (codeSensor && status !== 'started') {
                 codeSensor.textContent = files.length ? files[0].name.split('/').pop() : status;
             }
-        } else if (event.step === 'developer_routing' || event.step === 'llm_analysis') {
+        } else if (event.step === 'developer_routing') {
             updateLiveTelemetry(4, {});
             const devSensor = document.getElementById('liveSensorDev');
             if (devSensor && summary.assigned_to) {
@@ -1909,13 +1908,16 @@
             }
             const devSummary = document.getElementById('liveDevSummary');
             if (devSummary) {
-                devSummary.textContent = event.step === 'llm_analysis'
-                    ? (event.message || 'Analyzing GitHub code & root cause...')
-                    : (summary.assigned_to ? `Assigned to ${summary.assigned_to}` : (event.message || 'Routing complete'));
+                devSummary.textContent = summary.assigned_to ? `Assigned to ${summary.assigned_to}` : (event.message || 'Routing complete');
             }
             const tag4 = document.getElementById('liveTagDev');
             if (tag4 && status !== 'started') {
                 tag4.innerText = status === 'completed' ? '✓ Done' : status;
+            }
+        } else if (event.step === 'llm_analysis') {
+            const devSummary = document.getElementById('liveDevSummary');
+            if (devSummary && status !== 'failed') {
+                devSummary.textContent = event.message || 'Analyzing GitHub code & root cause...';
             }
         }
 

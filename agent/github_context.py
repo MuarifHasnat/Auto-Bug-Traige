@@ -9,8 +9,8 @@ import urllib.request
 
 MAX_FILES = 4
 MAX_FILE_BYTES = 350_000
-MAX_FILE_CHARS = 7_500
-MAX_TOTAL_CHARS = 22_000
+MAX_FILE_CHARS = 20_000
+MAX_TOTAL_CHARS = 45_000
 ALLOWED_EXTENSIONS = {
     ".php", ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".kt", ".kts",
     ".go", ".rs", ".cs", ".cpp", ".c", ".h", ".hpp", ".dart", ".swift",
@@ -52,9 +52,9 @@ _SYMBOL_PATTERN = re.compile(
 
 
 def _extract_relevant_excerpt(content: str, query_text: str, max_chars: int) -> str:
-    """Returns line-numbered code, prioritizing functions/handlers matching the bug report and listing symbols for large files."""
-    lines = content.splitlines()
-    if len(content) <= max_chars and len(lines) <= 180:
+    """Returns 1-based line-numbered code from the complete raw file, matching GitHub line numbers."""
+    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if len(content) <= max_chars and len(lines) <= 450:
         return "\n".join(f"L{idx}: {line}" for idx, line in enumerate(lines, 1))[:max_chars]
 
     raw_tokens = re.findall(r'[a-zA-Z_][a-zA-Z0-9_]{2,}', (query_text or "").lower())

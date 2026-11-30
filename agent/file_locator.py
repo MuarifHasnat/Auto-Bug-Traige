@@ -657,6 +657,28 @@ def _fetch_files_via_git(slug: str, preferred_branch: Optional[str] = None):
     return None, []
 
 
+def _diagnose_github_failure(slug: str, has_token: bool) -> str:
+    """Probes GitHub API once to return an actionable failure reason (401/403/404/network)."""
+    gh_headers = {"User-Agent": "AutoBugTriage-Agent", "Accept": "application/vnd.github+json"}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GITHUB_API_TOKEN")
+    if has_token and token:
+        gh_headers["Authorization"] = f"Bearer {token}"
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/{slug}", headers=gh_headers)
+        with _open_http_request(req, timeout=4.0) as resp:
+            return f"GitHub API responded HTTP {resp.status}, but no indexable files were found."
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return "GitHub token was rejected (HTTP 401 Bad credentials)."
+        if exc.code == 403:
+            return "GitHub API rate limit or permission denied (HTTP 403)."
+        if exc.code == 404:
+            return "Repository not found or private without valid token access (HTTP 404)."
+        return f"GitHub API HTTP {exc.code}."
+    except Exception as exc:
+        return str(exc)[:180]
+
+
 def index_repository_structure(github_repo, branch=None, force=False):
     """
     Connects to GitHub, indexes the full codebase architecture,
@@ -724,12 +746,16 @@ def index_repository_structure(github_repo, branch=None, force=False):
         active_branch = preferred_branch or "main"
 
     if not files:
+        diag = _diagnose_github_failure(slug, has_token)
+        err_msg = "Could not fetch GitHub repository tree (check repo visibility, spelling, or rate limit)."
+        if diag:
+            err_msg = f"{err_msg} Details: {diag}"
         return {
             "success": False,
             "repo": slug,
             "branch": active_branch,
             "total_files": 0,
-            "error": "Could not fetch GitHub repository tree (check repo visibility, spelling, or rate limit)."
+            "error": err_msg,
         }
 
     # Language Distribution Analysis
@@ -1027,7 +1053,7 @@ def _locate_with_groq(
     )
 
     configured_model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
-    candidate_models = list(dict.fromkeys([configured_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "allam-2-7b"]))
+    candidate_models = list(dict.fromkeys([configured_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]))
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     for model_name in candidate_models:
@@ -1047,7 +1073,7 @@ def _locate_with_groq(
                 headers={
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
-                    "User-Agent": "AutoBugTriage/1.0"
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
                 },
                 method="POST"
             )

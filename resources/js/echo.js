@@ -9,10 +9,10 @@ if (reverb.key && reverb.host) {
         broadcaster: 'reverb',
         key: reverb.key,
         wsHost: reverb.host,
-        wsPort: Number(reverb.port || 80),
-        wssPort: Number(reverb.port || 443),
+        wsPort: Number(reverb.port || 8080),
+        wssPort: Number(reverb.port || 8080),
         forceTLS: reverb.scheme === 'https',
-        enabledTransports: ['ws', 'wss'],
+        enabledTransports: reverb.scheme === 'https' ? ['ws', 'wss'] : ['ws'],
         authEndpoint: '/broadcasting/auth',
     });
 }

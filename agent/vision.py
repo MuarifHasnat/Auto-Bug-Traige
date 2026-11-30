@@ -132,9 +132,27 @@ def parse_ocr_text(lines: list[str]) -> dict:
     }
 
 
+def _ensure_user_site_packages() -> None:
+    """Ensure user site-packages are on sys.path even when APPDATA is stripped by a parent process."""
+    try:
+        import site
+        user_site = site.getusersitepackages()
+        if user_site and os.path.isdir(user_site) and user_site not in sys.path:
+            sys.path.append(user_site)
+    except Exception:
+        pass
+    if os.name == "nt":
+        import glob
+        py_tag = f"Python{sys.version_info.major}{sys.version_info.minor}"
+        for candidate in glob.glob(f"C:/Users/*/AppData/Roaming/Python/{py_tag}/site-packages"):
+            if os.path.isdir(candidate) and candidate not in sys.path:
+                sys.path.append(candidate)
+
+
 def _run_rapid_ocr(image_path: str) -> dict:
     """Runs local RapidOCR with ONNX runtime."""
     try:
+        _ensure_user_site_packages()
         from rapidocr_onnxruntime import RapidOCR
         engine = RapidOCR()
         result, _ = engine(image_path)
@@ -214,32 +232,52 @@ def _run_groq_vision(image_path: str, api_key: str) -> dict:
             "Confidence is 0-100 and must reflect image clarity and evidence, not certainty about the hidden code root cause."
         )
         url = "https://api.groq.com/openai/v1/chat/completions"
-        payload = {
-            "model": os.environ.get("GROQ_VISION_MODEL", "qwen/qwen3.8-27b"),
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64_image}"}},
-                    ],
-                }
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.1,
-        }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-                "User-Agent": "AutoBugTriage/1.0"
-            },
-            method="POST",
-        )
-        raw_bytes = _perform_http_request(req, timeout=25.0)
-        res_json = json.loads(raw_bytes.decode("utf-8"))
+        configured_model = (os.environ.get("GROQ_VISION_MODEL") or "").strip()
+        candidate_models = list(dict.fromkeys([
+            m for m in (
+                configured_model,
+                "qwen/qwen3.8-27b",
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+                "meta-llama/llama-4-maverick-17b-128e-instruct",
+            ) if m
+        ]))
+
+        res_json = None
+        last_exc: Optional[Exception] = None
+        for model_name in candidate_models:
+            payload = {
+                "model": model_name,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64_image}"}},
+                        ],
+                    }
+                ],
+                "response_format": {"type": "json_object"},
+                "temperature": 0.1,
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {api_key}",
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+                },
+                method="POST",
+            )
+            try:
+                raw_bytes = _perform_http_request(req, timeout=25.0)
+                res_json = json.loads(raw_bytes.decode("utf-8"))
+                break
+            except Exception as exc:
+                last_exc = exc
+
+        if res_json is None:
+            raise last_exc or RuntimeError("Groq Vision request failed.")
         content = res_json["choices"][0]["message"]["content"]
         parsed = json.loads(content)
         if not isinstance(parsed, dict):

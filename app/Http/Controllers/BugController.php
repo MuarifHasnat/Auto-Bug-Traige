@@ -237,11 +237,8 @@ class BugController extends Controller
         $repoMetadata = null;
         if ($githubRepo) {
             try {
-                $python = PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3';
-                $procBuilder = Process::timeout(25);
-                if ($effectiveToken) {
-                    $procBuilder = $procBuilder->env(['GITHUB_TOKEN' => $effectiveToken]);
-                }
+                $python = env('PYTHON_BINARY') ?: (PHP_OS_FAMILY === 'Windows' && is_file('C:\\Python314\\python.exe') ? 'C:\\Python314\\python.exe' : (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'));
+                $procBuilder = Process::timeout(25)->env($this->pythonProcessEnv($effectiveToken ? ['GITHUB_TOKEN' => $effectiveToken] : []));
                 $process = $procBuilder->run([$python, base_path('agent/file_locator.py'), '--preview', $githubRepo]);
                 $repoMetadata = json_decode($process->output(), true);
                 if (!$process->successful() || !is_array($repoMetadata) || !($repoMetadata['success'] ?? false)) {
@@ -293,12 +290,9 @@ class BugController extends Controller
         }
 
         try {
-            $python = PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3';
+            $python = env('PYTHON_BINARY') ?: (PHP_OS_FAMILY === 'Windows' && is_file('C:\\Python314\\python.exe') ? 'C:\\Python314\\python.exe' : (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'));
             $previewToken = trim((string) $request->input('github_token', '')) ?: (config('services.github.token') ?: null);
-            $procBuilder = Process::timeout(25);
-            if ($previewToken) {
-                $procBuilder = $procBuilder->env(['GITHUB_TOKEN' => $previewToken]);
-            }
+            $procBuilder = Process::timeout(25)->env($this->pythonProcessEnv($previewToken ? ['GITHUB_TOKEN' => $previewToken] : []));
             $process = $procBuilder->run([$python, base_path('agent/file_locator.py'), '--preview', $repoUrl]);
             $metadata = json_decode($process->output(), true);
 
@@ -390,12 +384,9 @@ class BugController extends Controller
             return back()->withErrors(['github' => 'No GitHub repository is linked. Please enter a valid repository URL.']);
         }
 
-        $python = PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3';
+        $python = env('PYTHON_BINARY') ?: (PHP_OS_FAMILY === 'Windows' && is_file('C:\\Python314\\python.exe') ? 'C:\\Python314\\python.exe' : (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'));
         $syncToken = $this->resolveProjectGithubToken($projectId);
-        $procBuilder = Process::timeout(12);
-        if ($syncToken) {
-            $procBuilder = $procBuilder->env(['GITHUB_TOKEN' => $syncToken]);
-        }
+        $procBuilder = Process::timeout(12)->env($this->pythonProcessEnv($syncToken ? ['GITHUB_TOKEN' => $syncToken] : []));
         $proc = $procBuilder->run([$python, base_path('agent/file_locator.py'), '--index', $repo]);
         $meta = json_decode($proc->output(), true);
 
@@ -853,6 +844,263 @@ class BugController extends Controller
         ) + ['currentProjectId' => $projectId]);
     }
 
+    public function createFixPr(int $id): RedirectResponse
+    {
+        abort_unless(in_array(Auth::user()?->role, ['manager', 'developer'], true), 403);
+
+        $projectId = $this->currentProjectId();
+        $bug = DB::table('bugs')->where('project_id', $projectId)->where('id', $id)->firstOrFail();
+        $triage = json_decode($bug->triage_result ?: '', true) ?: [];
+        $patch = $triage['code_help']['llm_analysis']['code_patch'] ?? null;
+
+        if (!is_array($patch) || empty($patch['path']) || empty($patch['before']) || empty($patch['after'])) {
+            return back()->with('error', 'No AI code patch is available for this bug yet.');
+        }
+
+        if (!empty($patch['pr_url'])) {
+            return back()->with('success', 'Fix Pull Request already exists: ' . $patch['pr_url']);
+        }
+
+        $projectRepo = DB::table('projects')->where('id', $projectId)->value('github_repo') ?: session('github_repo');
+        $slug = '';
+        if ($projectRepo && preg_match('#github\.com/([^/]+/[^/\s\#?]+)#', $projectRepo, $m)) {
+            $slug = preg_replace('/\.git$/', '', $m[1]);
+        } elseif ($projectRepo && str_contains($projectRepo, '/')) {
+            $slug = preg_replace('/\.git$/', '', trim($projectRepo, '/'));
+        }
+        if (!$slug) {
+            return back()->with('error', 'No valid GitHub repository is linked to this project.');
+        }
+
+        $token = $this->resolveProjectGithubToken($projectId) ?: config('services.github.token');
+        if (!$token) {
+            return back()->with('error', 'A GitHub Access Token with repo write permission is required to create a Fix PR.');
+        }
+
+        $gh = \Illuminate\Support\Facades\Http::withToken($token)
+            ->withHeaders(['Accept' => 'application/vnd.github+json', 'User-Agent' => 'AutoBugTriage/1.0'])
+            ->timeout(15);
+
+        $repoResp = $gh->get("https://api.github.com/repos/{$slug}");
+        if (!$repoResp->successful()) {
+            return back()->with('error', 'Could not access GitHub repository (HTTP ' . $repoResp->status() . '). Check token permissions.');
+        }
+        $baseBranch = $patch['branch'] ?? ($repoResp->json('default_branch') ?: 'main');
+
+        $refResp = $gh->get("https://api.github.com/repos/{$slug}/git/ref/heads/" . rawurlencode($baseBranch));
+        if (!$refResp->successful()) {
+            $baseBranch = $repoResp->json('default_branch') ?: 'main';
+            $refResp = $gh->get("https://api.github.com/repos/{$slug}/git/ref/heads/" . rawurlencode($baseBranch));
+        }
+        if (!$refResp->successful()) {
+            return back()->with('error', "Could not resolve base branch '{$baseBranch}' on GitHub.");
+        }
+        $baseSha = $refResp->json('object.sha');
+
+        $encodedPath = implode('/', array_map('rawurlencode', explode('/', ltrim($patch['path'], '/'))));
+        $fileResp = $gh->get("https://api.github.com/repos/{$slug}/contents/{$encodedPath}", ['ref' => $baseBranch]);
+        if (!$fileResp->successful()) {
+            return back()->with('error', "Could not fetch '{$patch['path']}' from GitHub (HTTP {$fileResp->status()}).");
+        }
+        $fileSha = $fileResp->json('sha');
+        $rawContent = base64_decode((string) $fileResp->json('content', ''), true);
+        if ($rawContent === false) {
+            return back()->with('error', 'Could not decode file content from GitHub.');
+        }
+
+        $normalizedContent = str_replace("\r\n", "\n", $rawContent);
+        $normalizedBefore = str_replace("\r\n", "\n", $patch['before']);
+        $normalizedAfter = str_replace("\r\n", "\n", $patch['after']);
+        if (!str_contains($normalizedContent, $normalizedBefore)) {
+            return back()->with('error', 'Target code snippet has changed on GitHub and no longer matches the AI patch.');
+        }
+        $updatedContent = preg_replace('/' . preg_quote($normalizedBefore, '/') . '/', $normalizedAfter, $normalizedContent, 1);
+
+        $branchName = 'fix/abt-' . $id . '-' . substr((string) time(), -4);
+        $branchResp = $gh->post("https://api.github.com/repos/{$slug}/git/refs", [
+            'ref' => 'refs/heads/' . $branchName,
+            'sha' => $baseSha,
+        ]);
+        if (!$branchResp->successful()) {
+            return back()->with('error', 'Failed to create branch on GitHub (HTTP ' . $branchResp->status() . '). Ensure token has Contents: Write permission.');
+        }
+
+        $commitMsg = ($patch['summary'] ?? "Fix #ABT-{$id}") . " (#ABT-{$id})";
+        $putResp = $gh->put("https://api.github.com/repos/{$slug}/contents/{$encodedPath}", [
+            'message' => $commitMsg,
+            'content' => base64_encode($updatedContent),
+            'sha' => $fileSha,
+            'branch' => $branchName,
+        ]);
+        if (!$putResp->successful()) {
+            return back()->with('error', 'Failed to commit fix to GitHub (HTTP ' . $putResp->status() . ').');
+        }
+
+        $rootCause = $triage['code_help']['llm_analysis']['root_cause'] ?? $bug->description;
+        $prResp = $gh->post("https://api.github.com/repos/{$slug}/pulls", [
+            'title' => $commitMsg,
+            'head' => $branchName,
+            'base' => $baseBranch,
+            'body' => "## Autonomous Bug Fix for #ABT-{$id}\n\n**Title:** {$bug->title}\n**File:** `{$patch['path']}`\n\n### Root Cause\n{$rootCause}\n\n_Generated by AutoBugTriage AI._",
+        ]);
+        if (!$prResp->successful()) {
+            return back()->with('error', 'Commit pushed to branch `' . $branchName . '`, but PR creation failed (HTTP ' . $prResp->status() . ').');
+        }
+
+        $prUrl = $prResp->json('html_url');
+        $prNumber = $prResp->json('number');
+        $triage['code_help']['llm_analysis']['code_patch']['pr_url'] = $prUrl;
+        $triage['code_help']['llm_analysis']['code_patch']['pr_number'] = $prNumber;
+        $triage['code_help']['llm_analysis']['code_patch']['pr_branch'] = $branchName;
+        $triage['code_help']['llm_analysis']['code_patch']['reviewed_by'] = Auth::user()?->name;
+        $triage['code_help']['llm_analysis']['code_patch']['reviewed_at'] = now()->toIso8601String();
+
+        DB::table('bugs')->where('id', $id)->update([
+            'triage_result' => json_encode($triage, JSON_THROW_ON_ERROR),
+            'updated_at' => now(),
+        ]);
+
+        $this->recordBugActivity($projectId, $id, 'fix_pr_created', null, "PR #{$prNumber}");
+
+        return back()->with('success', "Fix Pull Request #{$prNumber} created on GitHub!");
+    }
+
+    public function recheckCode(int $id): RedirectResponse
+    {
+        abort_unless(in_array(Auth::user()?->role, ['manager', 'developer', 'tester'], true), 403);
+
+        $projectId = $this->currentProjectId();
+        $bug = DB::table('bugs')->where('project_id', $projectId)->where('id', $id)->firstOrFail();
+        $triage = json_decode($bug->triage_result ?: '', true) ?: [];
+        $codeHelp = $triage['code_help'] ?? [];
+        $suspectedFiles = $codeHelp['suspected_files'] ?? ($triage['suspected_files'] ?? []);
+        if (empty($suspectedFiles)) {
+            return back()->with('error', 'No suspected GitHub files recorded for this bug.');
+        }
+
+        $projectRepo = DB::table('projects')->where('id', $projectId)->value('github_repo') ?: session('github_repo');
+        $slug = '';
+        if ($projectRepo && preg_match('#github\.com/([^/]+/[^/\s\#?]+)#', $projectRepo, $m)) {
+            $slug = preg_replace('/\.git$/', '', $m[1]);
+        } elseif ($projectRepo && str_contains($projectRepo, '/')) {
+            $slug = preg_replace('/\.git$/', '', trim($projectRepo, '/'));
+        }
+        if (!$slug) {
+            return back()->with('error', 'No valid GitHub repository is linked to this project.');
+        }
+
+        $token = $this->resolveProjectGithubToken($projectId) ?: config('services.github.token');
+        $prBranch = $codeHelp['llm_analysis']['code_patch']['pr_branch'] ?? null;
+        $sourceContext = [];
+
+        foreach (array_slice($suspectedFiles, 0, 2) as $candidate) {
+            $path = is_array($candidate) ? ltrim((string) ($candidate['path'] ?? ''), '/') : ltrim((string) $candidate, '/');
+            if ($path === '' || str_contains($path, '..')) {
+                continue;
+            }
+            $branch = $prBranch ?: (is_array($candidate) && !empty($candidate['branch']) ? (string) $candidate['branch'] : 'main');
+            $encodedPath = implode('/', array_map('rawurlencode', explode('/', $path)));
+
+            $raw = null;
+            if ($token) {
+                $resp = \Illuminate\Support\Facades\Http::withToken($token)
+                    ->withHeaders(['Accept' => 'application/vnd.github+json', 'User-Agent' => 'AutoBugTriage/1.0'])
+                    ->timeout(8)
+                    ->get("https://api.github.com/repos/{$slug}/contents/{$encodedPath}", ['ref' => $branch]);
+                if ($resp->successful() && $resp->json('encoding') === 'base64') {
+                    $decoded = base64_decode((string) $resp->json('content', ''), true);
+                    if ($decoded !== false) {
+                        $raw = $decoded;
+                    }
+                }
+            }
+            if ($raw === null) {
+                $rawResp = \Illuminate\Support\Facades\Http::withHeaders(['User-Agent' => 'AutoBugTriage/1.0'])
+                    ->timeout(8)
+                    ->get("https://raw.githubusercontent.com/{$slug}/" . rawurlencode($branch) . "/{$encodedPath}");
+                if ($rawResp->successful()) {
+                    $raw = $rawResp->body();
+                }
+            }
+            if ($raw !== null && $raw !== '') {
+                $lines = explode("\n", str_replace(["\r\n", "\r"], "\n", $raw));
+                $numbered = [];
+                $chars = 0;
+                foreach ($lines as $idx => $line) {
+                    $formatted = 'L' . ($idx + 1) . ': ' . $line;
+                    if ($chars + strlen($formatted) + 1 > 20000) {
+                        break;
+                    }
+                    $numbered[] = $formatted;
+                    $chars += strlen($formatted) + 1;
+                }
+                $sourceContext[] = [
+                    'path' => $path,
+                    'branch' => $branch,
+                    'content' => implode("\n", $numbered),
+                ];
+            }
+        }
+
+        if (empty($sourceContext)) {
+            return back()->with('error', 'Could not fetch the latest code from GitHub to re-verify.');
+        }
+
+        $payloadPath = storage_path('app/recheck_' . Str::uuid() . '.json');
+        file_put_contents($payloadPath, json_encode([
+            'report' => [
+                'title' => $bug->title,
+                'description' => $bug->description,
+                'project_stack' => DB::table('projects')->where('id', $projectId)->value('stack') ?: '',
+                'github_repo' => $projectRepo,
+            ],
+            'diagnostics' => [
+                'feature' => $bug->detected_feature ?? 'General',
+                'priority' => $bug->priority ?? 'Medium',
+            ],
+            'source_context' => $sourceContext,
+            'groq_api_key' => config('services.groq.key', env('GROQ_API_KEY')),
+            'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'openai/gpt-oss-120b')),
+        ], JSON_THROW_ON_ERROR));
+
+        $python = env('PYTHON_BINARY') ?: (PHP_OS_FAMILY === 'Windows' && is_file('C:\\Python314\\python.exe') ? 'C:\\Python314\\python.exe' : (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'));
+        try {
+            $proc = Process::timeout(40)->env($this->pythonProcessEnv())->run([$python, base_path('agent/llm_analysis.py'), '--recheck', $payloadPath]);
+        } finally {
+            @unlink($payloadPath);
+        }
+
+        $res = json_decode(trim($proc->output()), true);
+        if (!is_array($res) || !empty($res['error'])) {
+            return back()->with('error', $res['error'] ?? 'Could not complete AI code re-verification.');
+        }
+
+        $res['rechecked_at'] = now()->toIso8601String();
+        $res['rechecked_by'] = Auth::user()?->name;
+        $triage['code_help']['llm_analysis'] = $res;
+        $triage['code_help']['source_excerpts'] = $sourceContext;
+        if (($res['error_found'] ?? true) === false) {
+            $triage['code_help']['fix_suggestions'] = [];
+            $triage['code_help']['recheck_status'] = 'all_ok';
+        } else {
+            $triage['code_help']['fix_suggestions'] = $res['fix_suggestions'] ?? [];
+            $triage['code_help']['recheck_status'] = 'error_remaining';
+        }
+
+        DB::table('bugs')->where('id', $id)->update([
+            'triage_result' => json_encode($triage, JSON_THROW_ON_ERROR),
+            'updated_at' => now(),
+        ]);
+
+        if (($res['error_found'] ?? true) === false) {
+            $this->recordBugActivity($projectId, $id, 'code_rechecked', null, 'All OK');
+            return back()->with('success', 'All OK! Agent re-checked the updated GitHub code and found no errors.');
+        }
+
+        $this->recordBugActivity($projectId, $id, 'code_rechecked', null, 'Error remaining');
+        return back()->with('error', 'Agent re-checked the code and still detected an error. See the updated analysis below.');
+    }
+
     public function showBug(int $id): View
     {
         abort_unless(in_array(Auth::user()?->role, ['manager', 'developer', 'tester'], true), 403);
@@ -944,7 +1192,7 @@ class BugController extends Controller
         }
         $payloadPath = storage_path('app/resolve_' . uniqid('', true) . '.json');
         try {
-            $python = PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3';
+            $python = env('PYTHON_BINARY') ?: (PHP_OS_FAMILY === 'Windows' && is_file('C:\\Python314\\python.exe') ? 'C:\\Python314\\python.exe' : (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'));
             file_put_contents($payloadPath, json_encode([
                 'title' => $bug->title,
                 'description' => $bug->description,
@@ -958,7 +1206,7 @@ class BugController extends Controller
                 'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'openai/gpt-oss-120b')),
             ], JSON_THROW_ON_ERROR));
 
-            $result = Process::timeout(3)->run([$python, base_path('agent/file_locator.py'), '--locate', $payloadPath]);
+            $result = Process::timeout(3)->env($this->pythonProcessEnv())->run([$python, base_path('agent/file_locator.py'), '--locate', $payloadPath]);
             if ($result->successful()) {
                 $decoded = json_decode(trim($result->output()), true);
                 if (is_array($decoded) && !empty($decoded)) {
@@ -1357,7 +1605,139 @@ class BugController extends Controller
 
         $projectId = $this->currentProjectId();
         $projectWorkflow = $this->ensureProjectWorkflow($projectId);
-        $runId = trim((string) ($data['run_id'] ?? '')) ?: (string) Str::uuid();
+        $doneStatuses = $projectWorkflow->where('is_done', true)->pluck('name')->all();
+        $pastBugs = DB::table('bugs')
+            ->where('project_id', $projectId)
+            ->whereRaw('is_duplicate = false')
+            ->select('id', 'title', 'description')
+            ->get()
+            ->map(fn ($bug) => (array) $bug)
+            ->all();
+        $fixHistory = [];
+        if ($doneStatuses) {
+            foreach (DB::table('bugs')->where('project_id', $projectId)->whereIn('status', $doneStatuses)->whereRaw('is_duplicate = false')
+                ->whereNotNull('assigned_to')->get(['assigned_to', 'detected_feature', 'triage_result']) as $fixedBug) {
+                $history = $fixHistory[$fixedBug->assigned_to] ?? ['resolved_features' => [], 'resolved_languages' => []];
+                if ($fixedBug->detected_feature) $history['resolved_features'][] = strtolower($fixedBug->detected_feature);
+                $resolvedTriage = json_decode($fixedBug->triage_result ?: '', true) ?: [];
+                $resolvedLanguage = strtolower($resolvedTriage['code_help']['language'] ?? '');
+                if ($resolvedLanguage && $resolvedLanguage !== 'unknown') $history['resolved_languages'][] = $resolvedLanguage;
+                $fixHistory[$fixedBug->assigned_to] = $history;
+            }
+        }
+        $developers = DB::table('developers')
+            ->where('project_id', $projectId)
+            ->select('id', 'name', 'skills', 'active_tasks', 'capacity')
+            ->get()
+            ->map(function ($developer) use ($fixHistory) {
+                return array_merge((array) $developer, $fixHistory[$developer->name] ?? ['resolved_features' => [], 'resolved_languages' => []]);
+            })
+            ->all();
+
+        $payloadPath = tempnam(storage_path('app'), 'triage_payload_');
+        if ($payloadPath === false) {
+            if ($request->wantsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Could not prepare the report for triage.',
+                ], 500);
+            }
+            return back()->withErrors(['bug' => 'Could not prepare the report for triage.']);
+        }
+
+        try {
+            $formRepo = $request->input('github_repo');
+            $projectRepo = DB::table('projects')->where('id', $projectId)->value('github_repo');
+            $effectiveRepo = !empty($formRepo) ? trim($formRepo) : ($projectRepo ?: session('github_repo'));
+
+            if (!empty($formRepo) && trim($formRepo) !== $projectRepo) {
+                DB::table('projects')->where('id', $projectId)->update([
+                    'github_repo' => trim($formRepo),
+                    'updated_at' => now(),
+                ]);
+                session(['github_repo' => trim($formRepo)]);
+            }
+
+            file_put_contents($payloadPath, json_encode([
+                ...$data,
+                'code_snippet' => $analysisCode,
+                'selected_language' => $data['language'] ?? 'auto',
+                'attachment' => $attachment,
+                'screenshot_path' => $screenshotAbsolutePath,
+                'screenshot_name' => $request->file('screenshot')?->getClientOriginalName(),
+                'groq_api_key' => config('services.groq.key', env('GROQ_API_KEY')),
+                'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'qwen/qwen3.8-27b')),
+                'groq_vision_model' => config('services.groq.vision_model', env('GROQ_VISION_MODEL', 'qwen/qwen3.8-27b')),
+                'github_token' => $this->resolveProjectGithubToken($projectId),
+                'past_bugs' => $pastBugs,
+                'developers' => $developers,
+                'github_repo' => $effectiveRepo,
+                'project_stack' => DB::table('projects')->where('id', $projectId)->value('stack') ?: session('project_stack', ''),
+                'source_file_name' => $request->file('source_file')?->getClientOriginalName(),
+            ], JSON_THROW_ON_ERROR));
+
+            $runId = trim((string) ($data['run_id'] ?? '')) ?: (string) Str::uuid();
+            $progressTrace = [];
+            $stderrBuffer = '';
+            $python = env('PYTHON_BINARY') ?: (PHP_OS_FAMILY === 'Windows' && is_file('C:\\Python314\\python.exe') ? 'C:\\Python314\\python.exe' : (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'));
+            $result = Process::timeout(110)->env($this->pythonProcessEnv())->run(
+                [$python, base_path('agent/triage.py'), $payloadPath],
+                function (string $type, string $output) use (&$stderrBuffer, &$progressTrace, $projectId, $runId): void {
+                    if ($type !== 'err') {
+                        return;
+                    }
+                    $stderrBuffer .= $output;
+                    while (($newlinePos = strpos($stderrBuffer, "\n")) !== false) {
+                        $line = trim(substr($stderrBuffer, 0, $newlinePos));
+                        $stderrBuffer = substr($stderrBuffer, $newlinePos + 1);
+                        $this->handleAgentProgressLine($line, $projectId, $runId, $progressTrace);
+                    }
+                }
+            );
+
+            if (trim($stderrBuffer) !== '') {
+                $this->handleAgentProgressLine(trim($stderrBuffer), $projectId, $runId, $progressTrace);
+            }
+            if (empty($progressTrace) && trim($result->errorOutput()) !== '') {
+                foreach (preg_split('/\r\n|\r|\n/', $result->errorOutput()) ?: [] as $errLine) {
+                    $this->handleAgentProgressLine(trim($errLine), $projectId, $runId, $progressTrace);
+                }
+            }
+        } finally {
+            @unlink($payloadPath);
+        }
+        // Measure the complete submit-to-analysis path, including request
+        // validation, context preparation, uploads, and the agent call.
+        $triageDurationMs = (int) round((hrtime(true) - $submissionStartedAt) / 1_000_000);
+
+        if (!$result->successful()) {
+            if ($request->wantsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'AI triage failed: '.$result->errorOutput(),
+                ], 422);
+            }
+            return back()->withErrors(['bug' => 'AI triage failed: '.$result->errorOutput()]);
+        }
+
+        $aiResult = json_decode($result->output(), true);
+        if (!is_array($aiResult)) {
+            if ($request->wantsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'AI triage returned an invalid response: '.$result->output(),
+                ], 422);
+            }
+            return back()->withErrors(['bug' => 'AI triage returned an invalid response.']);
+        }
+
+        $isDuplicate = (bool) ($aiResult['is_duplicate'] ?? false);
+        $assignedTo = $aiResult['assigned_to'] ?? 'Unassigned';
+        $priority = $aiResult['priority'] ?? 'Medium';
+        $status = $isDuplicate ? 'Duplicate' : $projectWorkflow->first(fn ($workflowStatus) => $workflowStatus->name !== 'Duplicate')->name;
+        $aiResult['status'] = $status;
+        $aiResult['run_id'] = $runId;
+        $aiResult['progress_trace'] = $progressTrace;
         $labels = array_values(array_unique(array_filter(array_map('trim', explode(',', $data['labels'] ?? '')))));
         $effectiveRepo = trim((string) ($request->input('github_repo') ?: DB::table('projects')->where('id', $projectId)->value('github_repo') ?: session('github_repo', '')));
         if ($effectiveRepo && $effectiveRepo !== DB::table('projects')->where('id', $projectId)->value('github_repo')) {
@@ -2254,6 +2634,28 @@ class BugController extends Controller
             }
         }
         return $clean;
+    }
+
+    private function pythonProcessEnv(array $extra = []): array
+    {
+        if (PHP_OS_FAMILY !== 'Windows') {
+            return $extra;
+        }
+
+        $sysRoot = getenv('SystemRoot') ?: getenv('SYSTEMROOT') ?: 'C:\\WINDOWS';
+        $env = [
+            'SystemRoot' => $sysRoot,
+            'SYSTEMROOT' => $sysRoot,
+            'WINDIR' => getenv('WINDIR') ?: $sysRoot,
+        ];
+        foreach (['APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'TEMP', 'TMP'] as $key) {
+            $val = getenv($key);
+            if ($val !== false && $val !== '') {
+                $env[$key] = $val;
+            }
+        }
+
+        return array_merge($env, $extra);
     }
 
     private function setCurrentProject(Request $request, object $project): void

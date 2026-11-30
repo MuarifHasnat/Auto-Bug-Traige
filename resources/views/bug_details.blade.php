@@ -465,20 +465,34 @@
                     @endphp
                     @if($hasCodeDiagnostics)
                         <section class="rounded-2xl border border-[#E2E8F0] bg-white p-4 sm:p-4.5 shadow-xs space-y-3">
-                            <div class="flex items-center justify-between border-b border-[#E2E8F0] pb-2">
+                            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
                                 <h2 class="text-xs sm:text-sm font-bold text-[#0F172A] flex items-center gap-1.5">
                                     <span>🤖</span>
                                     <span>AI Root Cause &amp; Fix Guidance</span>
                                 </h2>
-                                @if($hasSyntaxDiagnostics)
-                                    <span class="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.2 text-[10px] font-bold text-emerald-700 font-mono-code">
-                                        {{ ucfirst($codeHelp['syntax_status'] ?? 'Checked') }}
-                                    </span>
-                                @elseif($hasLlmAnalysis)
-                                    <span class="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                                        Code &amp; OCR Analyzed
-                                    </span>
-                                @endif
+                                <div class="flex items-center gap-2">
+                                    @if(!empty($suspectedFiles) && in_array(Auth::user()?->role, ['manager', 'developer', 'tester'], true))
+                                        <form action="{{ route('bugs.recheck-code', $bug->id) }}" method="POST">
+                                            @csrf
+                                            <button type="submit" class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold px-2.5 py-1 transition cursor-pointer">
+                                                <span>🔍 Re-verify Code on GitHub</span>
+                                            </button>
+                                        </form>
+                                    @endif
+                                    @if($hasSyntaxDiagnostics)
+                                        <span class="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.2 text-[10px] font-bold text-emerald-700 font-mono-code">
+                                            {{ ucfirst($codeHelp['syntax_status'] ?? 'Checked') }}
+                                        </span>
+                                    @elseif($hasLlmAnalysis && ($llmAnalysis['error_found'] ?? true) === false)
+                                        <span class="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                            ✓ All OK
+                                        </span>
+                                    @elseif($hasLlmAnalysis)
+                                        <span class="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                            Code &amp; OCR Analyzed
+                                        </span>
+                                    @endif
+                                </div>
                             </div>
 
                             @if($hasSyntaxDiagnostics)
@@ -492,7 +506,14 @@
                                 </div>
                             @endif
 
-                            @if($hasLlmAnalysis && !empty($llmAnalysis['root_cause']))
+                            @if($hasLlmAnalysis && ($llmAnalysis['error_found'] ?? true) === false)
+                                <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs space-y-1">
+                                    <p class="font-bold text-emerald-900">
+                                        {{ ($codeHelp['recheck_status'] ?? '') === 'all_ok' ? '✓ All OK — No error in updated code' : '✓ No error in code' }}
+                                    </p>
+                                    <p class="text-emerald-800 leading-relaxed">{{ $llmAnalysis['root_cause'] ?: 'No error found in the inspected code.' }}</p>
+                                </div>
+                            @elseif($hasLlmAnalysis && !empty($llmAnalysis['root_cause']))
                                 <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
                                     <p class="font-bold text-slate-900">Root Cause Analysis:</p>
                                     <p class="text-slate-700 leading-relaxed">{{ $llmAnalysis['root_cause'] }}</p>
@@ -544,8 +565,46 @@
                                 </div>
                             @endif
 
+                            @php
+                                $codePatch = $hasLlmAnalysis ? ($llmAnalysis['code_patch'] ?? null) : null;
+                            @endphp
+                            @if(is_array($codePatch) && !empty($codePatch['before']) && !empty($codePatch['after']))
+                                <div class="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-2.5">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                            <p class="text-xs font-bold text-emerald-950">AI Proposed Code Patch</p>
+                                            <p class="text-[11px] font-mono text-emerald-800">{{ $codePatch['path'] ?? '' }} — {{ $codePatch['summary'] ?? '' }}</p>
+                                        </div>
+                                        @if(!empty($codePatch['pr_url']))
+                                            <a href="{{ $codePatch['pr_url'] }}" target="_blank" rel="noreferrer noopener" class="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold px-3 py-1.5 transition shadow-2xs">
+                                                <span>View Fix PR #{{ $codePatch['pr_number'] ?? '' }}</span> ↗
+                                            </a>
+                                        @elseif(in_array(Auth::user()?->role, ['manager', 'developer'], true))
+                                            <form action="{{ route('bugs.fix-pr', $bug->id) }}" method="POST">
+                                                @csrf
+                                                <button type="submit" class="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold px-3 py-1.5 transition shadow-2xs cursor-pointer">
+                                                    <span>🚀 Create GitHub Fix PR</span>
+                                                </button>
+                                            </form>
+                                        @endif
+                                    </div>
+                                    <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
+                                        <div class="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5 overflow-x-auto">
+                                            <p class="text-[10px] font-bold uppercase text-rose-700 mb-1">Before</p>
+                                            <pre class="whitespace-pre-wrap text-rose-950 leading-relaxed">{{ $codePatch['before'] }}</pre>
+                                        </div>
+                                        <div class="rounded-lg border border-emerald-200 bg-white p-2.5 overflow-x-auto">
+                                            <p class="text-[10px] font-bold uppercase text-emerald-700 mb-1">After (Proposed Fix)</p>
+                                            <pre class="whitespace-pre-wrap text-emerald-950 leading-relaxed">{{ $codePatch['after'] }}</pre>
+                                        </div>
+                                    </div>
+                                </div>
+                            @endif
+
                             <!-- Fix Suggestions -->
-                            @if(!empty($codeHelp['fix_suggestions']))
+                            @if($hasLlmAnalysis && ($llmAnalysis['error_found'] ?? true) === false)
+                                {{-- No error found in inspected code; do not render fake fix suggestions --}}
+                            @elseif(!empty($codeHelp['fix_suggestions']))
                                 <div class="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-1.5">
                                     <p class="text-xs font-bold text-amber-950">Suggested Fixes (Review before applying):</p>
                                     <div class="space-y-1.5">
