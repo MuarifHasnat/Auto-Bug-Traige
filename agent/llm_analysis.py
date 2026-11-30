@@ -247,10 +247,19 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
             except urllib.error.HTTPError as exc:
                 if exc.code == 429:
                     last_error = "Groq rate limit reached. Retrying..."
+                    if attempt == 0:
+                        try:
+                            retry_after = float((exc.headers.get("Retry-After") if exc.headers else None) or 0)
+                        except (TypeError, ValueError):
+                            retry_after = 0.0
+                        time.sleep(min(8.0, max(2.5, retry_after)))
+                        continue
                 elif exc.code == 413:
                     last_error = "Groq API returned HTTP 413."
                     if len(current_payload) > 4000:
                         current_payload = current_payload[: max(4000, int(len(current_payload) * 0.65))]
+                        if attempt == 0:
+                            continue
                 else:
                     last_error = f"Groq API returned HTTP {exc.code}."
                 if exc.code in (400, 401, 403, 404, 413):
