@@ -1053,7 +1053,7 @@ def _locate_with_groq(
     )
 
     configured_model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
-    candidate_models = list(dict.fromkeys([configured_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]))
+    candidate_models = list(dict.fromkeys([configured_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]))
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     for model_name in candidate_models:

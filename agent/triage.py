@@ -477,7 +477,7 @@ def analyze_report(data, progress_callback=None):
         llm_msg = "GROQ_API_KEY not configured; using heuristic/static fix guidance."
     elif llm_analysis and llm_analysis.get("error"):
         llm_status = "failed"
-        llm_msg = "The analysis provider failed; using available non-provider guidance."
+        llm_msg = f"{str(llm_analysis.get('error'))[:180]} Using available non-provider guidance."
     elif llm_ok:
         llm_status = "completed"
         llm_msg = f"Provider synthesis complete; {len(source_context)} source file(s) inspected."

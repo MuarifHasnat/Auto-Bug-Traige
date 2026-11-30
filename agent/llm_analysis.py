@@ -7,8 +7,10 @@ import urllib.error
 import urllib.request
 from typing import Optional, List, Dict, Any
 
-DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
-MAX_INPUT_CHARS = 50_000
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+MAX_INPUT_CHARS = 18_000
+MAX_SOURCE_FILES = 3
+MAX_SOURCE_CHARS = 5_000
 
 SCHEMA = {
     "type": "object",
@@ -55,8 +57,58 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
             "github_repo",
         )
     }
-    payload_context = json.dumps({"report": safe_report, "static_diagnostics": diagnostics, "github_source": source_context}, ensure_ascii=False)
-    payload_context = payload_context[:MAX_INPUT_CHARS]
+    for field, limit in {
+        "title": 500,
+        "description": 2_000,
+        "expected_result": 1_000,
+        "reproduction_steps": 1_500,
+        "code_snippet": 4_000,
+        "selected_language": 100,
+        "project_stack": 500,
+        "github_repo": 500,
+    }.items():
+        if safe_report.get(field) is not None:
+            safe_report[field] = str(safe_report[field])[:limit]
+    # GitHub excerpts and OCR text can make this prompt exceed provider request
+    # limits. Bound each source excerpt before JSON encoding so we never cut the
+    # serialized JSON in the middle of a string or object.
+    bounded_sources = []
+    for source in source_context[:MAX_SOURCE_FILES]:
+        bounded_sources.append({
+            "path": source.get("path", ""),
+            "branch": source.get("branch", "main"),
+            "content": str(source.get("content", ""))[:MAX_SOURCE_CHARS],
+        })
+    bounded_diagnostics = dict(diagnostics or {})
+    bounded_diagnostics["steps"] = (bounded_diagnostics.get("steps") or [])[:10]
+    vision = bounded_diagnostics.get("screenshot_visual_analysis")
+    if isinstance(vision, dict):
+        vision = dict(vision)
+        for field in ("visual_summary", "extracted_text", "fallback_reason", "error_message"):
+            if vision.get(field) is not None:
+                vision[field] = str(vision[field])[:800]
+        vision["visual_evidence"] = (vision.get("visual_evidence") or [])[:8]
+        bounded_diagnostics["screenshot_visual_analysis"] = vision
+    payload_context = json.dumps(
+        {"report": safe_report, "static_diagnostics": bounded_diagnostics, "github_source": bounded_sources},
+        ensure_ascii=False,
+    )
+    if len(payload_context) > MAX_INPUT_CHARS:
+        # Trim source excerpts first while retaining valid JSON and report evidence.
+        for source in bounded_sources:
+            source["content"] = source["content"][:max(500, MAX_SOURCE_CHARS // 2)]
+        payload_context = json.dumps(
+            {"report": safe_report, "static_diagnostics": bounded_diagnostics, "github_source": bounded_sources},
+            ensure_ascii=False,
+        )
+    if len(payload_context) > MAX_INPUT_CHARS:
+        bounded_sources = bounded_sources[:1]
+        if bounded_sources:
+            bounded_sources[0]["content"] = bounded_sources[0]["content"][:1_000]
+        payload_context = json.dumps(
+            {"report": safe_report, "static_diagnostics": bounded_diagnostics, "github_source": bounded_sources},
+            ensure_ascii=False,
+        )
 
     system_prompt = (
         "You are an expert autonomous software bug triage and root-cause analyzer.\n"
@@ -85,7 +137,8 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
     )
 
     configured_model = os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL)
-    models = list(dict.fromkeys([configured_model, "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]))
+    # Keep fallbacks on active Groq models; the retired Llama IDs return HTTP 404.
+    models = list(dict.fromkeys([configured_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]))
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     last_error = "Groq API did not return an analysis."
@@ -101,7 +154,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
             ],
             "response_format": {"type": "json_object"},
             "temperature": 0.1,
-            "max_tokens": 3500
+            "max_tokens": 1800
         }
         request = urllib.request.Request(
             url,
@@ -192,7 +245,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                     last_error = "Groq rate limit reached. Retrying..."
                 else:
                     last_error = f"Groq API returned HTTP {exc.code}."
-                if exc.code in (400, 401, 403, 404):
+                if exc.code in (400, 401, 403, 404, 413):
                     break
             except Exception as exc:
                 last_error = f"Groq analysis error ({type(exc).__name__})."
