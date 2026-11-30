@@ -141,15 +141,15 @@ class RunBugTriage implements ShouldQueue
             $analysis['assigned_to'] = $finalAssignee;
             DB::table('bugs')->where('id', $this->bugId)->update([
                 'priority' => $analysis['priority'] ?? 'Medium', 'status' => $status, 'assigned_to' => $finalAssignee,
-                'recommended_assignee' => $assignee, 'is_duplicate' => $isDuplicate,
+                'recommended_assignee' => $assignee, 'is_duplicate' => DB::raw($isDuplicate ? 'true' : 'false'),
                 'duplicate_of' => $analysis['duplicate_of'] ?? null, 'detected_feature' => $analysis['feature'] ?? null,
                 'sentiment' => $analysis['sentiment'] ?? 'neutral', 'sentiment_score' => $analysis['sentiment_score'] ?? 0,
-                'blocker_signal' => (bool) ($analysis['blocker_signal'] ?? false),
+                'blocker_signal' => DB::raw(($analysis['blocker_signal'] ?? false) ? 'true' : 'false'),
                 'triage_result' => json_encode($analysis, JSON_THROW_ON_ERROR), 'triage_state' => 'complete', 'updated_at' => now(),
             ]);
             DB::table('bug_triage_metrics')->insert([
                 'project_id' => $this->projectId, 'bug_id' => $this->bugId, 'triage_duration_ms' => $duration,
-                'duplicate_similarity_score' => $analysis['similarity_score'] ?? 0, 'predicted_duplicate' => $isDuplicate,
+                'duplicate_similarity_score' => $analysis['similarity_score'] ?? 0, 'predicted_duplicate' => DB::raw($isDuplicate ? 'true' : 'false'),
                 'recommended_assignee' => $assignee, 'created_at' => now(), 'updated_at' => now(),
             ]);
             $this->activity('created', null, 'AI triage complete; status: '.$status.'; priority: '.($analysis['priority'] ?? 'Medium'));
