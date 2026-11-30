@@ -1154,9 +1154,17 @@ class BugController extends Controller
     {
         $projectId = $this->currentProjectId();
         $bug = DB::table('bugs')->where('project_id', $projectId)->where('id', $id)->firstOrFail();
-        abort_unless($bug->screenshot_path && Storage::disk('local')->exists($bug->screenshot_path), 404, 'Screenshot not found.');
+        $disk = null;
+        if ($bug->screenshot_path) {
+            if (Storage::disk('local')->exists($bug->screenshot_path)) {
+                $disk = 'local';
+            } elseif (Storage::disk('public')->exists($bug->screenshot_path)) {
+                $disk = 'public';
+            }
+        }
+        abort_unless($disk !== null, 404, 'Screenshot not found.');
 
-        return Storage::disk('local')->response($bug->screenshot_path);
+        return Storage::disk($disk)->response($bug->screenshot_path);
     }
 
     public function printableBugReport(int $id): View
