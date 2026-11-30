@@ -1746,13 +1746,14 @@ class BugController extends Controller
         }
 
         $analysisInput = [
-            ...$data,
+            ...collect($data)->except(['screenshot', 'source_file'])->all(),
             'code_snippet' => $analysisCode,
             'selected_language' => $data['language'] ?? 'auto',
             'attachment' => $attachment,
             'screenshot_path' => $screenshotAbsolutePath,
             'screenshot_name' => $request->file('screenshot')?->getClientOriginalName(),
-            'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'openai/gpt-oss-120b')),
+            'groq_api_key' => config('services.groq.key', env('GROQ_API_KEY')),
+            'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'qwen/qwen3.8-27b')),
             'groq_vision_model' => config('services.groq.vision_model', env('GROQ_VISION_MODEL', 'qwen/qwen3.8-27b')),
             'github_repo' => $effectiveRepo,
             'project_stack' => DB::table('projects')->where('id', $projectId)->value('stack') ?: session('project_stack', ''),
