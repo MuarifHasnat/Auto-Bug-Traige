@@ -59,7 +59,9 @@ class RunBugTriage implements ShouldQueue
             ...$this->analysisInput,
             'past_bugs' => $pastBugs,
             'developers' => $developers,
-            'groq_api_key' => config('services.groq.key'),
+            'groq_api_key' => config('services.groq.key', env('GROQ_API_KEY')),
+            'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'qwen/qwen3.8-27b')),
+            'groq_vision_model' => config('services.groq.vision_model', env('GROQ_VISION_MODEL', 'qwen/qwen3.8-27b')),
             'github_token' => $this->projectGithubToken(),
         ];
         $runId = trim((string) ($input['run_id'] ?? '')) ?: (string) $this->bugId;
@@ -84,10 +86,10 @@ class RunBugTriage implements ShouldQueue
             if ($payloadPath === false) throw new \RuntimeException('Could not prepare triage payload.');
             try {
                 file_put_contents($payloadPath, json_encode($input, JSON_THROW_ON_ERROR));
-                $python = PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3';
+                $python = env('PYTHON_BINARY') ?: (PHP_OS_FAMILY === 'Windows' && is_file('C:\\Python314\\python.exe') ? 'C:\\Python314\\python.exe' : (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'));
                 $this->publishProgress($runId, 'vision_ocr', 'Vision & OCR', 'started', 'Reading the attached screenshot and report.');
                 $stderrBuffer = '';
-                $process = Process::timeout(110)->run([$python, base_path('agent/triage.py'), $payloadPath], function (string $type, string $output) use (&$stderrBuffer, $runId, &$progressTrace): void {
+                $process = Process::timeout(110)->env($this->pythonProcessEnv())->run([$python, base_path('agent/triage.py'), $payloadPath], function (string $type, string $output) use (&$stderrBuffer, $runId, &$progressTrace): void {
                     if ($type !== 'err') return;
                     $stderrBuffer .= $output;
                     while (($newlinePos = strpos($stderrBuffer, "\n")) !== false) {
@@ -206,6 +208,18 @@ class RunBugTriage implements ShouldQueue
     {
         $allowed = ['similarity_score', 'is_duplicate', 'duplicate_of', 'candidate_count', 'language', 'file_count', 'matched_files'];
         return array_intersect_key($summary, array_flip($allowed));
+    }
+
+    private function pythonProcessEnv(array $extra = []): array
+    {
+        $keys = ['APPDATA','LOCALAPPDATA','USERPROFILE','WINDIR','SystemRoot','TEMP','TMP',
+                 'PATH','PATHEXT','GROQ_API_KEY','GROQ_MODEL','PYTHON_BINARY'];
+        $env = [];
+        foreach ($keys as $k) {
+            $v = env($k) ?? getenv($k);
+            if ($v !== false && $v !== null) $env[$k] = (string) $v;
+        }
+        return array_merge($env, $extra);
     }
 
     private function projectGithubToken(): ?string
