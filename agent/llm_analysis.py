@@ -148,7 +148,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
     for model in models:
         used_model = model
         for attempt in range(2):
-            body = {
+            body: Dict[str, Any] = {
                 "model": model,
                 "messages": [
                     {"role": "system", "content": system_prompt},
