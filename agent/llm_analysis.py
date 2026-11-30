@@ -8,9 +8,9 @@ import urllib.request
 from typing import Optional, List, Dict, Any
 
 DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
-MAX_INPUT_CHARS = 16_000
-MAX_SOURCE_FILES = 3
-MAX_SOURCE_CHARS = 5_000
+MAX_INPUT_CHARS = 12_000
+MAX_SOURCE_FILES = 2
+MAX_SOURCE_CHARS = 4_000
 
 SCHEMA = {
     "type": "object",
@@ -155,7 +155,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                     {"role": "user", "content": f"Bug report data:\n{current_payload}"}
                 ],
                 "temperature": 0.1,
-                "max_tokens": 3500
+                "max_tokens": 1400
             }
             if not model.startswith("openai/"):
                 body["response_format"] = {"type": "json_object"}
@@ -252,7 +252,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                             retry_after = float((exc.headers.get("Retry-After") if exc.headers else None) or 0)
                         except (TypeError, ValueError):
                             retry_after = 0.0
-                        time.sleep(min(8.0, max(2.5, retry_after)))
+                        time.sleep(min(12.0, max(4.0, retry_after)))
                         continue
                 elif exc.code == 413:
                     last_error = "Groq API returned HTTP 413."

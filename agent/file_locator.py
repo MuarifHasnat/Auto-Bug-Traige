@@ -1053,8 +1053,8 @@ def _locate_with_groq(
         "Return JSON only without markdown formatting."
     )
 
-    configured_model = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")
-    candidate_models = list(dict.fromkeys([configured_model, "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]))
+    configured_model = (os.environ.get("GROQ_LOCATOR_MODEL") or "openai/gpt-oss-20b").strip()
+    candidate_models = list(dict.fromkeys([configured_model, "openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]))
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     for model_name in candidate_models:
