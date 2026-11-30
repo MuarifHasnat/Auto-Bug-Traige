@@ -1060,12 +1060,12 @@ class BugController extends Controller
             ],
             'source_context' => $sourceContext,
             'groq_api_key' => config('services.groq.key', env('GROQ_API_KEY')),
-            'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'openai/gpt-oss-120b')),
+            'groq_model' => config('services.groq.model', env('GROQ_MODEL', 'qwen/qwen3.8-27b')),
         ], JSON_THROW_ON_ERROR));
 
         $python = env('PYTHON_BINARY') ?: (PHP_OS_FAMILY === 'Windows' && is_file('C:\\Python314\\python.exe') ? 'C:\\Python314\\python.exe' : (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'));
         try {
-            $proc = Process::timeout(40)->env($this->pythonProcessEnv())->run([$python, base_path('agent/llm_analysis.py'), '--recheck', $payloadPath]);
+            $proc = Process::timeout(90)->env($this->pythonProcessEnv())->run([$python, base_path('agent/llm_analysis.py'), '--recheck', $payloadPath]);
         } finally {
             @unlink($payloadPath);
         }
