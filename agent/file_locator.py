@@ -1092,10 +1092,13 @@ def _locate_with_groq(
                 for item in items:
                     p = item.get("path", "").strip()
                     if p in candidate_set or any(p.lower() == c.lower() for c in candidate_set):
+                        reason = str(item.get("reason", "Identified by Groq AI semantic root cause analysis."))
+                        if ss_files and any(Path(s).name.lower() == Path(p).name.lower() for s in ss_files) and "screenshot" not in reason.lower():
+                            reason = f"Matches screenshot evidence: {reason}"
                         valid_results.append({
                             "path": p,
                             "confidence": max(50, min(98, int(item.get("confidence", 85)))),
-                            "reason": str(item.get("reason", "Identified by Groq AI semantic root cause analysis."))
+                            "reason": reason
                         })
                 if valid_results:
                     return valid_results[:limit]
