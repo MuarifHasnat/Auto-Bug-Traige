@@ -7,8 +7,8 @@ import urllib.error
 import urllib.request
 from typing import Optional, List, Dict, Any
 
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
-MAX_INPUT_CHARS = 18_000
+DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
+MAX_INPUT_CHARS = 16_000
 MAX_SOURCE_FILES = 3
 MAX_SOURCE_CHARS = 5_000
 
@@ -138,40 +138,44 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
 
     configured_model = os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL)
     # Keep fallbacks on active Groq models; the retired Llama IDs return HTTP 404.
-    models = list(dict.fromkeys([configured_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]))
+    models = list(dict.fromkeys([configured_model, "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]))
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     last_error = "Groq API did not return an analysis."
     used_model = configured_model
+    current_payload = payload_context
 
     for model in models:
         used_model = model
-        body = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": f"Bug report data:\n{payload_context}"}
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.1,
-            "max_tokens": 1800
-        }
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-            },
-            method="POST"
-        )
         for attempt in range(2):
+            body = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": f"Bug report data:\n{current_payload}"}
+                ],
+                "temperature": 0.1,
+                "max_tokens": 3500
+            }
+            if not model.startswith("openai/"):
+                body["response_format"] = {"type": "json_object"}
+            request = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {api_key}",
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+                },
+                method="POST"
+            )
             try:
                 with urllib.request.urlopen(request, timeout=30) as response:
                     response_data = json.loads(response.read().decode("utf-8"))
-                text = response_data["choices"][0]["message"]["content"]
-                result = json.loads(text.strip())
+                text = response_data["choices"][0]["message"]["content"].strip()
+                if text.startswith("```"):
+                    text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text, flags=re.IGNORECASE).strip()
+                result = json.loads(text)
                 result["confidence"] = max(0, min(100, int(result.get("confidence", 0))))
                 max_lines_by_path = {}
                 for source in source_context:
@@ -243,6 +247,10 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
             except urllib.error.HTTPError as exc:
                 if exc.code == 429:
                     last_error = "Groq rate limit reached. Retrying..."
+                elif exc.code == 413:
+                    last_error = "Groq API returned HTTP 413."
+                    if len(current_payload) > 4000:
+                        current_payload = current_payload[: max(4000, int(len(current_payload) * 0.65))]
                 else:
                     last_error = f"Groq API returned HTTP {exc.code}."
                 if exc.code in (400, 401, 403, 404, 413):
