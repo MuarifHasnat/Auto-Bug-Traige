@@ -2132,7 +2132,12 @@
                 }
                 if (xhr.status < 200 || xhr.status >= 300 || data.success === false) {
                     const validation = data.errors ? Object.values(data.errors).flat()[0] : null;
-                    reject(new Error(validation || data.message || 'The report could not be submitted. Please retry.'));
+                    const errMsg = validation || data.message || 'The report could not be submitted. Please retry.';
+                    const errObj = Object.assign(new Error(errMsg), {
+                        reportSaved: !!(data.bug_id),
+                        bugId: data.bug_id || null,
+                    });
+                    reject(errObj);
                     return;
                 }
                 resolve(data);
