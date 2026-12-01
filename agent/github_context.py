@@ -9,8 +9,8 @@ import urllib.request
 
 MAX_FILES = 3
 MAX_FILE_BYTES = 500_000
-MAX_FILE_CHARS = 7_500
-MAX_TOTAL_CHARS = 11_500
+MAX_FILE_CHARS = 120_000
+MAX_TOTAL_CHARS = 140_000
 ALLOWED_EXTENSIONS = {
     ".php", ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".kt", ".kts",
     ".go", ".rs", ".cs", ".cpp", ".c", ".h", ".hpp", ".dart", ".swift",
@@ -200,7 +200,21 @@ def fetch_relevant_source(github_repo: str, candidates: list, token: str = "", q
         remaining = MAX_TOTAL_CHARS - total_chars
         if remaining <= 0:
             break
-        excerpt = _extract_relevant_excerpt(content, query_text, min(MAX_FILE_CHARS, remaining))
+        if len(results) == 0:
+            # Primary file: provide full 1-based line-numbered content (up to MAX_FILE_CHARS) so LLM can scan all lines in chunks
+            raw_lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            numbered = []
+            c_len = 0
+            cap = min(MAX_FILE_CHARS, remaining)
+            for l_idx, line in enumerate(raw_lines, 1):
+                row = f"L{l_idx}: {line}"
+                if c_len + len(row) + 1 > cap:
+                    break
+                numbered.append(row)
+                c_len += len(row) + 1
+            excerpt = "\n".join(numbered)
+        else:
+            excerpt = _extract_relevant_excerpt(content, query_text, min(6_000, remaining))
         results.append({"path": path, "branch": branch, "content": excerpt})
         total_chars += len(excerpt)
     return results
