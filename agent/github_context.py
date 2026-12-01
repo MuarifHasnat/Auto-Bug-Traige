@@ -85,9 +85,12 @@ def _extract_relevant_excerpt(content: str, query_text: str, max_chars: int) -> 
         if score > 0 and _SYMBOL_PATTERN.search(line):
             score += 2
 
-        # Multi-line syntax anomaly check (e.g. unclosed '.shadow(' before '{' on a later line)
+        # Multi-line syntax anomaly check (e.g. unclosed '.shadow(' before '{', or orphan ')' from deleted opening call)
         paren_before = paren_depth
+        next_paren = paren_before + line.count("(") - line.count(")")
         if stripped.startswith("{") and paren_before > 0:
+            score += 15
+        elif next_paren < 0:
             score += 15
         elif (
             paren_before > 0
@@ -101,7 +104,7 @@ def _extract_relevant_excerpt(content: str, query_text: str, max_chars: int) -> 
         elif re.search(r'onclick\s*=\s*\{\s*\}|\.\s*$|\bTODO\b|\bFIXME\b', low):
             score += 4
 
-        paren_depth = max(0, paren_depth + line.count("(") - line.count(")"))
+        paren_depth = max(0, next_paren)
         if score > 0:
             scored_hits.append((score, idx))
 

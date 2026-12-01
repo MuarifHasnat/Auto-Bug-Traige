@@ -98,12 +98,31 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
     # limits. Bound each source excerpt before JSON encoding so we never cut the
     # serialized JSON in the middle of a string or object.
     bounded_sources = []
+    query_text = " ".join(
+        str(x or "")
+        for x in (safe_report.get("title"), safe_report.get("description"), safe_report.get("expected_result"))
+    )
+    try:
+        from github_context import _extract_relevant_excerpt
+    except Exception:
+        _extract_relevant_excerpt = None
+
     for idx, source in enumerate(source_context[:MAX_SOURCE_FILES]):
         per_file_cap = MAX_SOURCE_CHARS if idx == 0 else 3_000
+        raw_src = str(source.get("content", ""))
+        if (
+            len(raw_src) > per_file_cap
+            and _extract_relevant_excerpt is not None
+            and "[Relevant Excerpts:]" not in raw_src
+            and "... [omitted] ..." not in raw_src
+        ):
+            # Strip L<num>: prefixes if already numbered so _extract_relevant_excerpt preserves exact 1-based lines
+            unnumbered = re.sub(r'^L\d+:\s?', '', raw_src, flags=re.MULTILINE)
+            raw_src = _extract_relevant_excerpt(unnumbered, query_text, per_file_cap)
         bounded_sources.append({
             "path": source.get("path", ""),
             "branch": source.get("branch", "main"),
-            "content": _truncate_at_line_boundary(str(source.get("content", "")), per_file_cap),
+            "content": _truncate_at_line_boundary(raw_src, per_file_cap),
         })
     bounded_diagnostics = dict(diagnostics or {})
     bounded_diagnostics["steps"] = (bounded_diagnostics.get("steps") or [])[:10]
