@@ -159,12 +159,18 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
         primary = source_context[0]
         raw_primary = str(primary.get("content", ""))
         chunks = _split_line_chunks(raw_primary, MAX_SOURCE_CHARS)
-        if len(chunks) > 6:
-            selected_chunks = chunks[:6]
-            if _extract_relevant_excerpt is not None and "[Relevant Excerpts:]" not in raw_primary and "... [omitted] ..." not in raw_primary:
-                unnumbered = re.sub(r'^L\d+:\s?', '', raw_primary, flags=re.MULTILINE)
-                selected_chunks.append(_extract_relevant_excerpt(unnumbered, query_text, MAX_SOURCE_CHARS))
-            chunks = selected_chunks
+        if len(chunks) > 1:
+            q_tokens = set(re.findall(r'[a-zA-Z_][a-zA-Z0-9_]{2,}', query_text.lower()))
+            def _chunk_priority(c_text: str) -> tuple:
+                low_c = c_text.lower()
+                kw_hits = sum(1 for t in q_tokens if t in low_c)
+                # Boost chunks with unbalanced parens or suspicious empty handlers
+                paren_gap = abs(c_text.count("(") - c_text.count(")"))
+                brace_anomaly = 10 if re.search(r'^\s*\{|\)\s*\{', c_text, re.MULTILINE) and paren_gap > 0 else 0
+                return (-(kw_hits * 3 + brace_anomaly + min(5, paren_gap)), c_text.splitlines()[0] if c_text else "")
+            chunks = sorted(chunks, key=_chunk_priority)
+        if len(chunks) > 4:
+            chunks = chunks[:4]
         for chunk_text in chunks:
             primary_chunks.append({
                 "path": primary.get("path", ""),
