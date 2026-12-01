@@ -1575,7 +1575,7 @@ class BugController extends Controller
             'issue_type' => ['required', Rule::in(['Bug', 'Task', 'Story', 'Improvement'])],
             'labels' => ['nullable', 'string', 'max:500'],
             'language' => ['nullable', 'string', 'in:auto,PHP,C++,C,Python,JavaScript,TypeScript,Java,Kotlin,SQL'],
-            'code_snippet' => ['nullable', 'string', 'max:20000'],
+            'code_snippet' => ['nullable', 'string', 'max:200000'],
             'screenshot' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp,jfif', 'max:10240'],
             'source_file' => ['nullable', 'file', 'mimes:txt,php,blade.php,cpp,c,h,hpp,py,js,ts,java,kt,kts,sql,json,xml,css,html', 'max:5120'],
         ]);

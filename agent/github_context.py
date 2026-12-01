@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 
 MAX_FILES = 4
-MAX_FILE_BYTES = 350_000
+MAX_FILE_BYTES = 500_000
 MAX_FILE_CHARS = 20_000
 MAX_TOTAL_CHARS = 45_000
 ALLOWED_EXTENSIONS = {
@@ -88,7 +88,7 @@ def _extract_relevant_excerpt(content: str, query_text: str, max_chars: int) -> 
     out_lines = []
     if symbol_lines:
         out_lines.append(f"[File Outline ({len(lines)} lines total) — Key Symbols:]")
-        out_lines.extend(symbol_lines[:25])
+        out_lines.extend(symbol_lines[:60])
         out_lines.append("[Relevant Excerpts:]")
 
     prev = -1
