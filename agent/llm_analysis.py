@@ -263,7 +263,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                     method="POST"
                 )
                 try:
-                    with urllib.request.urlopen(request, timeout=30) as response:
+                    with urllib.request.urlopen(request, timeout=18) as response:
                         response_data = json.loads(response.read().decode("utf-8"))
                     text = response_data["choices"][0]["message"]["content"].strip()
                     result = _extract_json_object(text)
@@ -336,14 +336,22 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                     result["model"] = model
                     return result
                 except urllib.error.HTTPError as exc:
+                    err_body = ""
+                    try:
+                        err_body = exc.read().decode("utf-8", errors="ignore")
+                    except Exception:
+                        pass
                     if exc.code == 429:
+                        if "tokens per day" in err_body.lower() or "tpd" in err_body.lower():
+                            last_error = "Groq daily token limit (TPD) reached. Try again after quota reset or use a fresh GROQ_API_KEY."
+                            break
                         last_error = "Groq rate limit reached. Retrying..."
                         if attempt == 0:
                             try:
                                 retry_after = float((exc.headers.get("Retry-After") if exc.headers else None) or 0)
                             except (TypeError, ValueError):
                                 retry_after = 0.0
-                            time.sleep(min(12.0, max(4.0, retry_after)))
+                            time.sleep(min(4.0, max(1.5, retry_after)))
                             continue
                     elif exc.code == 413:
                         last_error = "Groq API returned HTTP 413."
@@ -377,7 +385,8 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
         res = _query_groq(payload_str, rotated_models)
         if res.get("error"):
             last_failed_result = res
-            if "rate limit" in str(res.get("error")).lower():
+            err_low = str(res.get("error")).lower()
+            if "rate limit" in err_low or "daily token limit" in err_low:
                 break
             continue
         if res.get("error_found"):

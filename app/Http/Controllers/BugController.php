@@ -1802,6 +1802,7 @@ class BugController extends Controller
             ]);
         });
 
+        @set_time_limit(180);
         try {
             RunBugTriage::dispatch($bugId, $projectId, (int) Auth::id(), $analysisInput)->onQueue('triage');
         } catch (\Throwable $exception) {
