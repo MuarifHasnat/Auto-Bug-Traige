@@ -8,9 +8,9 @@ import urllib.request
 from typing import Optional, List, Dict, Any
 
 DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
-MAX_INPUT_CHARS = 12_500
+MAX_INPUT_CHARS = 8_500
 MAX_SOURCE_FILES = 2
-MAX_SOURCE_CHARS = 7_500
+MAX_SOURCE_CHARS = 6_000
 
 
 def _truncate_at_line_boundary(text: str, max_chars: int) -> str:
@@ -169,8 +169,8 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                 brace_anomaly = 10 if re.search(r'^\s*\{|\)\s*\{', c_text, re.MULTILINE) and paren_gap > 0 else 0
                 return (-(kw_hits * 3 + brace_anomaly + min(5, paren_gap)), c_text.splitlines()[0] if c_text else "")
             chunks = sorted(chunks, key=_chunk_priority)
-        if len(chunks) > 4:
-            chunks = chunks[:4]
+        if len(chunks) > 2:
+            chunks = chunks[:2]
         for chunk_text in chunks:
             primary_chunks.append({
                 "path": primary.get("path", ""),
@@ -248,7 +248,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                         {"role": "user", "content": f"Bug report data:\n{current_payload}"}
                     ],
                     "temperature": 0.1,
-                    "max_tokens": 1800
+                    "max_tokens": 1200
                 }
                 if not model.startswith("openai/"):
                     body["response_format"] = {"type": "json_object"}
@@ -373,10 +373,12 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
     for chunk_idx, chunk in enumerate(primary_chunks):
         offset = chunk_idx % len(models)
         rotated_models = models[offset:] + models[:offset]
-        payload_str = _build_payload(chunk, include_secondary=(chunk_idx == 0))
+        payload_str = _build_payload(chunk, include_secondary=(chunk_idx == 0 and (not source_context or len(str(source_context[0].get("content", ""))) <= 4_000)))
         res = _query_groq(payload_str, rotated_models)
         if res.get("error"):
             last_failed_result = res
+            if "rate limit" in str(res.get("error")).lower():
+                break
             continue
         if res.get("error_found"):
             return res
