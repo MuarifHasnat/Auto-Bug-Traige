@@ -1283,7 +1283,7 @@ class BugController extends Controller
             }
             $reports = $reportsQuery->orderByDesc('updated_at')->orderByDesc('id')->limit(12)
                 ->get(['id', 'title', 'description', 'status', 'priority', 'assigned_to', 'triage_state', 'source_file_path', 'source_file_name', 'detected_feature', 'triage_result', 'updated_at']);
-            $latestTriageBug = (clone $reportsQuery)->whereNotNull('triage_result')->orderByDesc('updated_at')->first(['id', 'triage_result', 'detected_feature']);
+            $latestTriageBug = (clone $reportsQuery)->whereNotNull('triage_result')->orderByDesc('updated_at')->first(['id', 'triage_result', 'detected_feature', 'source_file_path', 'source_file_name']);
             $latestTriage = json_decode($latestTriageBug?->triage_result ?: '', true) ?: [];
             $latestTriageFiles = data_get($latestTriage, 'code_help.suspected_files', data_get($latestTriage, 'suspected_files', []));
             $latestTriageFile = is_array($latestTriageFiles) && isset($latestTriageFiles[0])
