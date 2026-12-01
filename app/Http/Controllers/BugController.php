@@ -2316,9 +2316,15 @@ class BugController extends Controller
         return back()->with('success', 'Saved filter deleted.');
     }
 
+    private array $requestMemo = [];
+
     private function projectParticipants(int $projectId)
     {
-        return DB::table('users')->whereIn('id', $this->projectParticipantIds($projectId))->orderBy('name')->get(['id', 'name', 'role']);
+        return $this->requestMemo["participants:{$projectId}"] ??= Cache::remember(
+            "proj:{$projectId}:participants",
+            20,
+            fn () => DB::table('users')->whereIn('id', $this->projectParticipantIds($projectId))->orderBy('name')->get(['id', 'name', 'role'])
+        );
     }
 
     private function projectParticipantIds(int $projectId): array
@@ -2365,26 +2371,30 @@ class BugController extends Controller
 
     private function ensureProjectWorkflow(int $projectId)
     {
-        $statuses = DB::table('project_workflow_statuses')->where('project_id', $projectId)->orderBy('position')->get();
-        if ($statuses->isNotEmpty()) return $statuses;
+        return $this->requestMemo["workflow:{$projectId}"] ??= Cache::remember("proj:{$projectId}:workflow_statuses", 60, function () use ($projectId) {
+            $statuses = DB::table('project_workflow_statuses')->where('project_id', $projectId)->orderBy('position')->get();
+            if ($statuses->isNotEmpty()) {
+                return $statuses;
+            }
 
-        $defaults = [['To Do', false], ['In Progress', false], ['Review', false], ['Done', true], ['Duplicate', false]];
-        $edges = [['To Do', 'In Progress'], ['In Progress', 'To Do'], ['In Progress', 'Review'], ['Review', 'In Progress'], ['Review', 'Done'], ['Done', 'To Do']];
-        DB::transaction(function () use ($projectId, $defaults, $edges) {
-            foreach ($defaults as $position => [$name, $isDone]) {
-                DB::table('project_workflow_statuses')->insertOrIgnore([
-                    'project_id' => $projectId, 'name' => $name, 'position' => $position,
-                    'is_done' => DB::raw($isDone ? 'true' : 'false'), 'created_at' => now(), 'updated_at' => now(),
-                ]);
-            }
-            foreach ($edges as [$from, $to]) {
-                DB::table('project_workflow_transitions')->insertOrIgnore([
-                    'project_id' => $projectId, 'from_status' => $from, 'to_status' => $to,
-                    'created_at' => now(), 'updated_at' => now(),
-                ]);
-            }
+            $defaults = [['To Do', false], ['In Progress', false], ['Review', false], ['Done', true], ['Duplicate', false]];
+            $edges = [['To Do', 'In Progress'], ['In Progress', 'To Do'], ['In Progress', 'Review'], ['Review', 'In Progress'], ['Review', 'Done'], ['Done', 'To Do']];
+            DB::transaction(function () use ($projectId, $defaults, $edges) {
+                foreach ($defaults as $position => [$name, $isDone]) {
+                    DB::table('project_workflow_statuses')->insertOrIgnore([
+                        'project_id' => $projectId, 'name' => $name, 'position' => $position,
+                        'is_done' => DB::raw($isDone ? 'true' : 'false'), 'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                }
+                foreach ($edges as [$from, $to]) {
+                    DB::table('project_workflow_transitions')->insertOrIgnore([
+                        'project_id' => $projectId, 'from_status' => $from, 'to_status' => $to,
+                        'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                }
+            });
+            return DB::table('project_workflow_statuses')->where('project_id', $projectId)->orderBy('position')->get();
         });
-        return DB::table('project_workflow_statuses')->where('project_id', $projectId)->orderBy('position')->get();
     }
 
     private function changeDeveloperWorkload(int $projectId, string $developerName, int $amount): void
@@ -2460,17 +2470,22 @@ class BugController extends Controller
 
     private function accessibleProjects()
     {
-        $query = DB::table('projects')->select('projects.id', 'projects.name', 'projects.stack', 'projects.github_repo');
+        $userId = (int) Auth::id();
+        $role = (string) (Auth::user()?->role ?? '');
 
-        if (Auth::user()->role === 'manager') {
-            return $query->where('projects.manager_id', Auth::id())->orderBy('projects.name')->get();
-        }
+        return $this->requestMemo["projects:{$userId}:{$role}"] ??= Cache::remember("user:{$userId}:accessible_projects", 15, function () use ($userId, $role) {
+            $query = DB::table('projects')->select('projects.id', 'projects.name', 'projects.stack', 'projects.github_repo');
 
-        return $query
-            ->join('project_members', 'projects.id', '=', 'project_members.project_id')
-            ->where('project_members.user_id', Auth::id())
-            ->orderBy('projects.name')
-            ->get();
+            if ($role === 'manager') {
+                return $query->where('projects.manager_id', $userId)->orderBy('projects.name')->get();
+            }
+
+            return $query
+                ->join('project_members', 'projects.id', '=', 'project_members.project_id')
+                ->where('project_members.user_id', $userId)
+                ->orderBy('projects.name')
+                ->get();
+        });
     }
 
     private function isGibberishOrInvalidReport(string $title, string $desc, bool $hasAttachment): bool
