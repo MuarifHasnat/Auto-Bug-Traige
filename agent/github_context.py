@@ -75,40 +75,75 @@ def _extract_relevant_excerpt(content: str, query_text: str, max_chars: int) -> 
 
     symbol_lines = []
     scored_hits = []
+    paren_depth = 0
     for idx, line in enumerate(lines):
         if _SYMBOL_PATTERN.search(line):
             symbol_lines.append(f"L{idx + 1}: {line.strip()[:100]}")
         low = line.lower()
+        stripped = line.strip()
         score = sum(1 for kw in keywords if kw in low)
-        if score > 0:
-            if _SYMBOL_PATTERN.search(line):
-                score += 2
-            scored_hits.append((score, idx))
-        # Also flag suspicious lines across the whole file (empty handlers, unclosed parens before '{', TODO/FIXME)
+        if score > 0 and _SYMBOL_PATTERN.search(line):
+            score += 2
+
+        # Multi-line syntax anomaly check (e.g. unclosed '.shadow(' before '{' on a later line)
+        paren_before = paren_depth
+        if stripped.startswith("{") and paren_before > 0:
+            score += 15
+        elif (
+            paren_before > 0
+            and stripped.endswith("{")
+            and "=" not in stripped
+            and "->" not in stripped
+            and not re.match(r'^(?:if|else|when|for|while|try|catch|finally|fun|class|object|interface)\b', stripped)
+            and line.count(")") == 0
+        ):
+            score += 12
         elif re.search(r'onclick\s*=\s*\{\s*\}|\.\s*$|\bTODO\b|\bFIXME\b', low):
-            scored_hits.append((2, idx))
-        elif line.count("(") > line.count(")") and line.rstrip().endswith("{") and not _SYMBOL_PATTERN.search(line):
-            scored_hits.append((3, idx))
+            score += 4
+
+        paren_depth = max(0, paren_depth + line.count("(") - line.count(")"))
+        if score > 0:
+            scored_hits.append((score, idx))
 
     scored_hits.sort(key=lambda item: (-item[0], item[1]))
-    selected = set(range(0, min(30, len(lines))))  # Always include imports/header
-    for _, idx in scored_hits[:10]:
-        start = max(0, idx - 10)
-        end = min(len(lines), idx + 25)
-        selected.update(range(start, end))
-
-    ordered = sorted(selected)
     out_lines = []
     if symbol_lines:
         out_lines.append(f"[File Outline ({len(lines)} lines total) — Key Symbols:]")
-        out_lines.extend(symbol_lines[:60])
+        out_lines.extend(symbol_lines[:40])
         out_lines.append("[Relevant Excerpts:]")
 
+    header_budget = sum(len(x) + 1 for x in out_lines)
+    remaining_budget = max(500, max_chars - header_budget)
+
+    selected = set()
+    used_chars = 0
+    # Add header (package / top imports) first
+    for i in range(0, min(8, len(lines))):
+        cost = len(f"L{i + 1}: {lines[i]}") + 1
+        if used_chars + cost <= remaining_budget:
+            selected.add(i)
+            used_chars += cost
+
+    # Add highest-scoring windows first so deep-file bugs (e.g. L495 or L2800) are never crowded out by top-of-file code
+    for _, idx in scored_hits[:12]:
+        start = max(0, idx - 8)
+        end = min(len(lines), idx + 18)
+        for i in range(start, end):
+            if i in selected:
+                continue
+            cost = len(f"L{i + 1}: {lines[i]}") + 18  # +18 buffer for potential '... [omitted] ...'
+            if used_chars + cost > remaining_budget:
+                break
+            selected.add(i)
+            used_chars += cost
+
+    ordered = sorted(selected)
     prev = -1
-    char_count = sum(len(x) + 1 for x in out_lines)
+    char_count = header_budget
     for idx in ordered:
         if prev != -1 and idx > prev + 1:
             out_lines.append("... [omitted] ...")
+            char_count += 18
         formatted = f"L{idx + 1}: {lines[idx]}"
         if char_count + len(formatted) + 1 > max_chars:
             break
