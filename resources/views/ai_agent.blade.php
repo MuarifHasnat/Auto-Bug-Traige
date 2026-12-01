@@ -2106,7 +2106,7 @@
         // Dispatch request; live progress updates arrive via Reverb (.agent.progress)
         const uploadProgress = document.getElementById('screenshotUploadProgress');
         if (hasScreenshot) uploadProgress.classList.remove('hidden');
-        const apiPromise = new Promise((resolve, reject) => {
+        const sendTriageXhr = (allowCsrfRetry) => new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest();
             xhr.open('POST', form.action);
             xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
@@ -2120,7 +2120,21 @@
                 }
                 feedback.textContent = percent < 100 ? `Uploading report… ${percent}%` : 'Upload complete. Listening for live agent progress…';
             });
-            xhr.addEventListener('load', () => {
+            xhr.addEventListener('load', async () => {
+                if (xhr.status === 419 && allowCsrfRetry) {
+                    try {
+                        const pageResp = await fetch(window.location.href, { credentials: 'same-origin' });
+                        const html = await pageResp.text();
+                        const match = html.match(/name="_token"\s+value="([^"]+)"/) || html.match(/name="csrf-token"\s+content="([^"]+)"/);
+                        if (match && match[1]) {
+                            const tokenInput = form.querySelector('input[name="_token"]');
+                            if (tokenInput) tokenInput.value = match[1];
+                            formData.set('_token', match[1]);
+                            sendTriageXhr(false).then(resolve, reject);
+                            return;
+                        }
+                    } catch (_) {}
+                }
                 if (xhr.status === 429) {
                     reject(new Error('Security Rate Limit: Too many submissions. Please wait 1 minute before submitting another bug report.'));
                     return;
@@ -2146,6 +2160,7 @@
             xhr.addEventListener('abort', () => reject(new Error('Upload was cancelled. You can retry your report.')));
             xhr.send(formData);
         });
+        const apiPromise = sendTriageXhr(true);
 
         // Poll real backend progress every 400ms (works even without Reverb websocket server)
         const progressPollTimer = window.setInterval(async () => {
