@@ -166,8 +166,8 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                 kw_hits = sum(1 for t in q_tokens if t in low_c)
                 # Boost chunks with unbalanced parens or suspicious empty handlers
                 paren_gap = abs(c_text.count("(") - c_text.count(")"))
-                brace_anomaly = 10 if re.search(r'^\s*\{|\)\s*\{', c_text, re.MULTILINE) and paren_gap > 0 else 0
-                return (-(kw_hits * 3 + brace_anomaly + min(5, paren_gap)), c_text.splitlines()[0] if c_text else "")
+                brace_anomaly = 30 if re.search(r'^\s*\{|\)\s*\{', c_text, re.MULTILINE) and paren_gap > 0 else 0
+                return (-(kw_hits * 3 + brace_anomaly + min(10, paren_gap * 2)), c_text.splitlines()[0] if c_text else "")
             chunks = sorted(chunks, key=_chunk_priority)
         if len(chunks) > 2:
             chunks = chunks[:2]
@@ -252,6 +252,8 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                 }
                 if not model.startswith("openai/"):
                     body["response_format"] = {"type": "json_object"}
+                else:
+                    body["reasoning_effort"] = "low"
                 request = urllib.request.Request(
                     url,
                     data=json.dumps(body).encode("utf-8"),
@@ -267,6 +269,12 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                         response_data = json.loads(response.read().decode("utf-8"))
                     text = response_data["choices"][0]["message"]["content"].strip()
                     result = _extract_json_object(text)
+                    if not isinstance(result, dict) or (
+                        "error_found" not in result
+                        and not str(result.get("root_cause") or "").strip()
+                        and not result.get("evidence")
+                    ):
+                        raise ValueError("Incomplete analysis JSON from provider")
                     result["confidence"] = max(0, min(100, int(result.get("confidence", 0))))
                     max_lines_by_path = {}
                     for source in source_context:
