@@ -22,6 +22,21 @@ def _truncate_at_line_boundary(text: str, max_chars: int) -> str:
         cut = max_chars
     return text[:cut].rstrip() + "\n... [truncated for token budget]"
 
+
+def _extract_json_object(text: str) -> dict:
+    """Extracts a JSON object even if the model wraps it in <think> tags, markdown fences, or prose."""
+    cleaned = re.sub(r'<think>.*?</think>', '', text or "", flags=re.DOTALL | re.IGNORECASE).strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r'^```(?:json)?\s*|\s*```$', '', cleaned, flags=re.IGNORECASE).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            return json.loads(cleaned[start:end + 1])
+        raise
+
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -168,7 +183,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                     {"role": "user", "content": f"Bug report data:\n{current_payload}"}
                 ],
                 "temperature": 0.1,
-                "max_tokens": 1400
+                "max_tokens": 1800
             }
             if not model.startswith("openai/"):
                 body["response_format"] = {"type": "json_object"}
@@ -186,9 +201,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                 with urllib.request.urlopen(request, timeout=30) as response:
                     response_data = json.loads(response.read().decode("utf-8"))
                 text = response_data["choices"][0]["message"]["content"].strip()
-                if text.startswith("```"):
-                    text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text, flags=re.IGNORECASE).strip()
-                result = json.loads(text)
+                result = _extract_json_object(text)
                 result["confidence"] = max(0, min(100, int(result.get("confidence", 0))))
                 max_lines_by_path = {}
                 for source in source_context:
@@ -277,6 +290,11 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
                     last_error = f"Groq API returned HTTP {exc.code}."
                 if exc.code in (400, 401, 403, 404, 413):
                     break
+            except json.JSONDecodeError:
+                last_error = "Groq analysis error (JSONDecodeError)."
+                if attempt == 0:
+                    continue
+                break
             except Exception as exc:
                 last_error = f"Groq analysis error ({type(exc).__name__})."
                 break
