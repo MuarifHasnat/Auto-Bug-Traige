@@ -8,9 +8,19 @@ import urllib.request
 from typing import Optional, List, Dict, Any
 
 DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
-MAX_INPUT_CHARS = 12_000
+MAX_INPUT_CHARS = 12_500
 MAX_SOURCE_FILES = 2
-MAX_SOURCE_CHARS = 4_000
+MAX_SOURCE_CHARS = 7_500
+
+
+def _truncate_at_line_boundary(text: str, max_chars: int) -> str:
+    """Truncates line-numbered source at a newline boundary so identifiers are never split mid-word."""
+    if len(text) <= max_chars:
+        return text
+    cut = text.rfind("\n", 0, max_chars)
+    if cut <= 0:
+        cut = max_chars
+    return text[:cut].rstrip() + "\n... [truncated for token budget]"
 
 SCHEMA = {
     "type": "object",
@@ -73,11 +83,12 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
     # limits. Bound each source excerpt before JSON encoding so we never cut the
     # serialized JSON in the middle of a string or object.
     bounded_sources = []
-    for source in source_context[:MAX_SOURCE_FILES]:
+    for idx, source in enumerate(source_context[:MAX_SOURCE_FILES]):
+        per_file_cap = MAX_SOURCE_CHARS if idx == 0 else 3_000
         bounded_sources.append({
             "path": source.get("path", ""),
             "branch": source.get("branch", "main"),
-            "content": str(source.get("content", ""))[:MAX_SOURCE_CHARS],
+            "content": _truncate_at_line_boundary(str(source.get("content", "")), per_file_cap),
         })
     bounded_diagnostics = dict(diagnostics or {})
     bounded_diagnostics["steps"] = (bounded_diagnostics.get("steps") or [])[:10]
@@ -94,9 +105,10 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
         ensure_ascii=False,
     )
     if len(payload_context) > MAX_INPUT_CHARS:
-        # Trim source excerpts first while retaining valid JSON and report evidence.
-        for source in bounded_sources:
-            source["content"] = source["content"][:max(500, MAX_SOURCE_CHARS // 2)]
+        # Trim source excerpts at line boundaries while retaining valid JSON and report evidence.
+        for idx, source in enumerate(bounded_sources):
+            cap = 4_500 if idx == 0 else 1_500
+            source["content"] = _truncate_at_line_boundary(source["content"], cap)
         payload_context = json.dumps(
             {"report": safe_report, "static_diagnostics": bounded_diagnostics, "github_source": bounded_sources},
             ensure_ascii=False,
@@ -104,7 +116,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
     if len(payload_context) > MAX_INPUT_CHARS:
         bounded_sources = bounded_sources[:1]
         if bounded_sources:
-            bounded_sources[0]["content"] = bounded_sources[0]["content"][:1_000]
+            bounded_sources[0]["content"] = _truncate_at_line_boundary(bounded_sources[0]["content"], 2_500)
         payload_context = json.dumps(
             {"report": safe_report, "static_diagnostics": bounded_diagnostics, "github_source": bounded_sources},
             ensure_ascii=False,
@@ -133,6 +145,7 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
         "- Treat visual_evidence and visible error messages as first-class evidence when the report title or description conflicts with the screenshot.\n"
         "- Do not claim a code root cause from a screenshot alone when github_source is empty; distinguish visible symptoms from source-confirmed causes.\n"
         "- Only reference file paths, function names, and line numbers actually present in github_source.\n"
+        "- NEVER treat a line or identifier right at a truncation boundary ('... [truncated') as a typo or syntax error.\n"
         "- Do not include markdown codeblocks or conversational text. Return raw JSON object only."
     )
 
