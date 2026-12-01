@@ -387,10 +387,8 @@ def analyze_with_groq(report: dict, diagnostics: dict, source_context: list, api
     last_clean_result: Optional[dict] = None
     last_failed_result: Optional[dict] = None
     for chunk_idx, chunk in enumerate(primary_chunks):
-        offset = chunk_idx % len(models)
-        rotated_models = models[offset:] + models[:offset]
         payload_str = _build_payload(chunk, include_secondary=(chunk_idx == 0 and (not source_context or len(str(source_context[0].get("content", ""))) <= 4_000)))
-        res = _query_groq(payload_str, rotated_models)
+        res = _query_groq(payload_str, models)
         if res.get("error"):
             last_failed_result = res
             err_low = str(res.get("error")).lower()
